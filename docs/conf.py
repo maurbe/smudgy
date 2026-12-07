@@ -132,7 +132,7 @@ html_theme_options = {
     "sidebar_hide_name": True,
     "light_css_variables": _furo_vars,
     "dark_css_variables": _furo_vars,
-    "light_logo": "smudgy_logo_light.svg",   # relative to _static/
+    "light_logo": "smudgy_logo_light.png",   # relative to _static/
     "dark_logo": "smudgy_logo_dark.svg",
 
 }

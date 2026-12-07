@@ -20,7 +20,9 @@ def _points(n, dim, seed=0):
     pos = rng.random((n, dim), dtype=np.float32)
     pos[: n // 10] = pos[n // 10 : 2 * (n // 10)]  # duplicates: equal keys
     # corners and edges of the domain
-    pos[-4:] = np.array([[0.0] * dim, [1.0] * dim, [0.5] * dim, [np.nextafter(1, 0)] * dim])
+    pos[-4:] = np.array(
+        [[0.0] * dim, [1.0] * dim, [0.5] * dim, [np.nextafter(1, 0)] * dim]
+    )
     return pos
 
 
@@ -97,8 +99,7 @@ def test_partition_identical_across_backends():
     np.testing.assert_array_equal(out["numpy"][1], out["quadrants"][1])
 
 
-_GPU_SORT_SCRIPT = textwrap.dedent(
-    """
+_GPU_SORT_SCRIPT = textwrap.dedent("""
     import numpy as np, quadrants as qd
     from quadrants.lang import impl
     from smudgy.backend.quadrants import init
@@ -113,8 +114,7 @@ _GPU_SORT_SCRIPT = textwrap.dedent(
     assert hilbert._sort_available.get(impl.current_cfg().arch) is True
     assert np.array_equal(order, np.argsort(keys, kind="stable"))
     print("OK")
-    """
-)
+    """)
 
 
 def test_radix_sort_on_gpu():

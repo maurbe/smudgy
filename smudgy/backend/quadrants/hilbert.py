@@ -111,7 +111,9 @@ def hilbert_keys(coords: np.ndarray, bits: int) -> np.ndarray:
     kernel = _key_kernel(dim, bits)
     keys = np.empty(n, dtype=np.uint64)
     for start in range(0, n, _ENCODE_CHUNK):
-        chunk = np.ascontiguousarray(coords[start : start + _ENCODE_CHUNK], dtype=np.uint32)
+        chunk = np.ascontiguousarray(
+            coords[start : start + _ENCODE_CHUNK], dtype=np.uint32
+        )
         hi = np.empty(chunk.shape[0], dtype=np.uint32)
         lo = np.empty(chunk.shape[0], dtype=np.uint32)
         kernel(chunk, hi, lo)
@@ -135,7 +137,18 @@ def _get_sort_kernel():
             scratch: qd.types.ndarray(),
             n: qd.types.ndarray(),
         ):
-            sort(keys, tmp_keys, values, tmp_values, scratch, n, qd.u64, True, 64, _SORT_DEPTH)
+            sort(
+                keys,
+                tmp_keys,
+                values,
+                tmp_values,
+                scratch,
+                n,
+                qd.u64,
+                True,
+                64,
+                _SORT_DEPTH,
+            )
 
         _SORT_KERNEL = kernel
     return _SORT_KERNEL
