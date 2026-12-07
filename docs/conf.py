@@ -4,6 +4,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.abspath(".."))
+sys.path.insert(0, os.path.abspath("_ext"))
 
 
 # Fetch project metadata from pyproject.toml
@@ -26,6 +27,7 @@ extensions = [
     "sphinx_design",
     "myst_nb",
     # "myst_parser", already included in myst_nb
+    "smudgy_wordmark",  # _ext/: renders `smudgy` as a styled name
 ]
 
 napoleon_google_docstring = False
@@ -111,7 +113,8 @@ _furo_vars = {
     "color-link-underline--visited--hover": "var(--smudgy-accent-hover)",
     "color-sidebar-link-text": "var(--smudgy-fg-muted)",
     "color-sidebar-link-text--top-level": "var(--smudgy-fg)",
-    "color-sidebar-item-background--hover": "var(--smudgy-accent-soft)",
+    "color-sidebar-item-background--hover": "var(--smudgy-nav-bg)",
+    "color-sidebar-item-background--current": "transparent",
     "color-sidebar-item-expander-background--hover": "var(--smudgy-accent-soft)",
     "color-toc-item-text--active": "var(--smudgy-accent)",
     "color-toc-item-text--hover": "var(--smudgy-accent-hover)",

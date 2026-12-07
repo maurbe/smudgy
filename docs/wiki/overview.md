@@ -19,7 +19,7 @@ pc = sm.PointCloud(..., boxsize=[1.0, 2.0, 0.5]) # for a 3D periodic box
 Additional keyword arguments configure the backend, e.g. `arch="cpu"` to run the Quadrants kernels on the CPU instead of the default GPU (see {doc}`backends <backend>`).
 
 :::{note}
-When running on several MPI ranks, `positions` and `weights` are only read on rank 0, and the point cloud is split across the ranks at construction. `pc.positions` and `pc.weights` then hold only the current rank's share of the particles, and all per-particle results stay distributed until they are explicitly collected (see {ref}`collecting results <collecting-results>`). On a single rank, everything behaves as if the arrays were global, in their original order. See {doc}`backends <backend>` for details.
+On several MPI ranks, the inputs are only read on rank 0 and the point cloud is split across the ranks. `pc.positions`, `pc.weights` and all per-particle results then hold only the current rank's share until they are {ref}`collected <collecting-results>`. On a single rank, all arrays keep their original order. See {doc}`backends <backend>` for details.
 :::
 
 ## Setting basic SPH parameters
@@ -85,18 +85,15 @@ h = pc.smoothing.smoothing_tensors_eigvals # shape = (N, d)
 {py:meth}`~smudgy.pointcloud.PointCloud.compute_smoothing` also accepts `query_positions` to evaluate the smoothing quantities at arbitrary positions instead of the particles. In that case, `pc.smoothing` is *replaced* by the values at the query positions, so call `compute_smoothing()` again (without `query_positions`) before computing densities, interpolating or depositing.
 :::
 
-In case we already have precomputed smoothing lengths or tensors (e.g. smoothing lengths stored in a simulation snapshot), they can also be set manually via the {py:meth}`~smudgy.pointcloud.PointCloud.set_smoothing` method, e.g. for deposition:
+Precomputed smoothing lengths or tensors (e.g. from a simulation snapshot) can be set directly via {py:meth}`~smudgy.pointcloud.PointCloud.set_smoothing`:
 
 ```python
 pc.set_smoothing(structure='isotropic', smoothing_lengths=my_h)
 # or
-pc.set_smoothing(structure='covariant',
-                 smoothing_tensors=my_H,
-                 smoothing_tensors_eigvecs=my_e,
-                 smoothing_tensors_eigvals=my_l)
+pc.set_smoothing(structure='covariant', smoothing_tensors=my_H)  # axes are derived from H
 ```
 
-The arrays are indexed like `pc.positions`, i.e. on several ranks they must be the current rank's share.
+Since such values carry no neighbour lists, they can be used for deposition, but not for densities or interpolation. The arrays are indexed like `pc.positions`, i.e. on several ranks they must be the current rank's share.
 
 ## Kernels
 
@@ -266,18 +263,18 @@ The figure below illustrates a single particle (black), its kernel (blue), and t
 The central method for this kind of operation is {py:meth}`~smudgy.pointcloud.PointCloud.deposit`. The most important arguments include:
 
 + `fields`: the fields to deposit. We can pass a single or a list of fields, by name or (on a single rank) directly as arrays, similar to {py:meth}`~smudgy.pointcloud.PointCloud.interpolate`, or `None` to deposit only the weights (e.g. a mass map).
-+ `averaged`: defines which fields represent averaged and which additive quantities. E.g. when depositing temperatures we want the average in a cell, while energy is an additive quantity.
-+ `gridnums`: numbers of grid cells to use in each spatial dimension. If a single number is passed, the code uses this number for every dimension, otherwise, a list of numbers for every axis must be passed.
-+ `extent`: the domain `[[xmin, xmax], [ymin, ymax], ...]` covered by the grid. If `boxsize` is `None`, this argument must be provided. If provided, only particles within the given extent are deposited, which can be used to quickly generate images of subregions of the cloud.
++ `averaged`: which fields are averaged and which are additive, as one flag per field (or per component). E.g. temperatures are averaged within a cell, while energy is additive.
++ `gridnums`: number of grid cells per axis, either a single number for all axes or one per axis.
++ `extent`: the domain `[[xmin, xmax], [ymin, ymax], ...]` covered by the grid. Required if `boxsize` is `None`. If given, it takes precedence over `boxsize`: the grid is non-periodic and only particles inside the extent are deposited, which is handy for images of subregions.
 + `adaptive`: whether to use the adaptive smoothing data (`True`, default) or a fixed-grid B-spline stencil (`False`, no smoothing data required).
 
 The following arguments are _optional_ but can be useful in certain situations:
 
-+ `plane_projection`: list of axes spanning the projection plane. `[0, 1]` → 'xy', `[2, 1]` → 'zy', etc. Useful for projecting 3D particle clouds to 2D and depositing onto a 2D grid.
++ `plane_projection`: two axes spanning a projection plane, e.g. `[0, 1]` → 'xy' or `[2, 1]` → 'zy'. The 3D cloud is then deposited onto a 2D grid as a column density: every kernel is integrated along the line of sight (see the {doc}`projection tutorial <../tutorials/deposition/projections>`). With `extent`, particles are selected by their centre, so a kernel straddling the slab boundary counts fully or not at all.
 + `return_weights`: whether to also return the weights grid $\sum_i m_i I_{\mathrm{cell},i}$.
-+ `integration_method`: one of `'midpoint'`, `'trapezoidal'`, `'simpson'`. Determines which numerical quadrature to use when integrating kernels over grid cells. Only relevant for `isotropic` and `covariant`, since integrals of `separable` kernels are evaluated analytically.
++ `integration_method`: one of `'midpoint'`, `'trapezoidal'`, `'simpson'`, the quadrature rule for integrating `isotropic` and `covariant` kernels over cells (`separable` kernels are integrated analytically).
 + `eta_crit`: parameter controlling {ref}`anti-aliasing <anti-aliasing>`.
-+ `gather_to_root` and `root`: on several MPI ranks, the partial grids of all ranks are summed and, by default, returned on every rank. With `gather_to_root=True`, the grid is only delivered to rank `root` (other ranks receive `None`), which is cheaper when only one rank needs it.
++ `gather_to_root`, `root` and `brick`: on several MPI ranks, the partial grids of all ranks are summed onto rank `root` (default `0`); the other ranks receive `None`. With `gather_to_root=False`, every rank receives the full grid instead. `brick` selects how the partial grids are formed, see {doc}`backends <backend>`; the default is usually the best choice.
 
 An example workflow may look like the following example. For more detailed workflows refer to the tutorial sections.
 
@@ -311,7 +308,7 @@ mass_grid = pc.deposit(fields=None, averaged=False, gridnums=64,
 (collecting-results)=
 ## Collecting results
 
-On a single rank, all per-particle results (smoothing lengths and tensors, densities, interpolated values) are ordinary arrays in the original particle (or query) order. On several MPI ranks, each rank only holds the results for its own particles (or query points), and they can be collected in the original order on a single rank:
+On a single rank, all per-particle results (smoothing lengths and tensors, densities, interpolated values) are ordinary arrays in the original particle (or query) order. On several MPI ranks, each rank only holds the results for its own particles (or query points), which can be collected in the original order on one rank:
 
 ```python
 rho = pc.get('density_isotropic')                      # full array on rank 0, None elsewhere

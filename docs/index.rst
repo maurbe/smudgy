@@ -31,13 +31,13 @@
     api/smooth
     api/kernels
     api/utils
+
+.. toctree::
+    :caption: Internals
+    :maxdepth: 2
+
     api/decomposition
     api/ghosts
     api/neighbors
-
-.. toctree::
-    :caption: Backends
-    :maxdepth: 2
-
     api/backend_quadrants
     api/backend_numpy

@@ -79,37 +79,11 @@ Quadrants automatically selects the best supported GPU backend available on your
 
 ## Parallelization
 
-Most operations in `smudgy` consist of performing the same computation independently for many particles, neighbours or grid cells. For example,
+Most operations in `smudgy` repeat the same computation independently for many particles, neighbours or grid cells: evaluating kernels, interpolating fields, depositing onto a grid. The Quadrants backend expresses these as parallel loops and spreads their iterations over all CPU threads, or over thousands of GPU threads. Workloads therefore scale with the available hardware without any user intervention.
 
-- evaluating kernel weights,
-- interpolating particle properties,
-- depositing particles onto a grid,
-
-can all be computed independently for large numbers of elements.
-
-Internally, the Quadrants backend expresses these operations as parallel loops. Instead of executing
-
-```text
-particle 1
-particle 2
-particle 3
-...
-```
-
-sequentially, Quadrants distributes the iterations across all available hardware resources.
-
-On a multi-core CPU, iterations are divided among worker threads:
-
-```text
-Thread 0   particle 0 ... particle 24999
-Thread 1   particle 25000 ... particle 49999
-Thread 2   ...
-Thread 3   ...
-```
-
-On a GPU, thousands of lightweight threads execute these operations simultaneously.
-
-This data-parallel execution model is particularly well suited for interpolation and deposition, where each particle contributes independently to neighbouring particles or grid cells. As a result, most workloads scale nearly automatically with the available hardware without requiring any user intervention.
+:::{note}
+Quadrants indexes arrays with 32-bit integers. An array with more than $2^{31}$ elements (or larger than 4 GiB on Metal and Vulkan), such as the neighbour list of a very large cloud or a huge grid, raises an error before any kernel runs. Reduce the number of particles, neighbours or cells per rank, e.g. by using more MPI ranks.
+:::
 
 ---
 
@@ -123,7 +97,7 @@ No changes to the analysis script are required: if `smudgy` detects more than on
 
 ### 1. Domain decomposition
 
-The point cloud is partitioned once, at construction. Only rank 0 reads the input arrays (`positions`, `weights`); the arguments are ignored on all other ranks. The particles are ordered along a [Hilbert curve](https://en.wikipedia.org/wiki/Hilbert_curve), which maps spatially close points to nearby indices, and the curve is cut into contiguous, count-balanced intervals, one per rank. Rank 0 sends each rank only its own chunk, so the full dataset is never broadcast:
+The point cloud is partitioned once, at construction. Only rank 0 reads the input arrays (`positions`, `weights`); the arguments are ignored on all other ranks. The particles are ordered along a [Hilbert curve](https://en.wikipedia.org/wiki/Hilbert_curve), which maps spatially close points to nearby indices, and the curve is cut into contiguous, count-balanced intervals, one per rank. The Hilbert keys and their sort are computed by Quadrants on rank 0, and each rank then receives only its own chunk, so the full dataset is never broadcast:
 
 ```text
 Global particle set (rank 0)
@@ -144,7 +118,7 @@ Query positions passed to {py:meth}`~smudgy.pointcloud.PointCloud.interpolate` o
 
 ### 3. Local computation
 
-Each rank then independently performs the requested operation on its own particles (plus ghosts), parallelized within the rank by the Quadrants backend. For instance, when depositing particles onto a grid, every rank deposits its own particles onto a **local grid**.
+Each rank then independently performs the requested operation on its own particles (plus ghosts), parallelized within the rank by the Quadrants backend. For a deposition, every rank deposits its own particles onto a partial grid. Since its particles occupy a compact region, this is by default only a **brick**: the smallest box of cells touched by its kernels, rather than a full-size grid.
 
 ### 4. Collecting the results
 
@@ -159,20 +133,16 @@ f_q = pc.gather_queries(pc.interpolate("f", query_positions=queries))   # at que
 
 All three return the full array on the root rank (rank 0 by default) and `None` on all other ranks.
 
-Deposited grids, in contrast, are summed across ranks automatically. By default, the summed grid is returned on every rank (`MPI.Allreduce`); with `gather_to_root=True`, it is only delivered to the `root` rank (`MPI.Reduce`), which saves memory and communication when only one rank needs it:
+Deposited grids, in contrast, are summed across ranks automatically. By default, the `root` rank (rank 0) collects the bricks of all ranks and adds them into the full grid, while the other ranks receive `None`:
 
 ```text
-Local grid 0
-        +
-Local grid 1
-        +
-Local grid 2
-        +
-Local grid 3
-        │
-        ▼
-Final deposition grid (every rank, or `root` only)
+Brick R0   Brick R1   Brick R2   Brick R3
+    └──────────┴─────┬────┴──────────┘
+                     ▼
+        Full grid on `root` (others: None)
 ```
+
+With `gather_to_root=False`, every rank receives the full grid instead. In that case, each rank deposits onto a full-size grid and the grids are summed with `MPI.Allreduce`, which is faster than broadcasting the summed bricks. The choice can be overridden with `brick=True` or `brick=False`; both give the same grid up to floating-point round-off.
 
 :::{tip}
 On a single rank, the decomposition, ghost exchange and gathers are skipped (the particle order is left unchanged), and `get`, `gather_particles` and `gather_queries` simply return the full arrays. Scripts that use them therefore run unmodified with any number of ranks.

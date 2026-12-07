@@ -21,3 +21,19 @@ document.addEventListener("DOMContentLoaded", () => {
     container.parentElement.appendChild(link);
   });
 });
+
+/* Show the nav/toc scrollbars while scrolling (see custom.css). */
+document.addEventListener("DOMContentLoaded", () => {
+  document.querySelectorAll(".sidebar-scroll, .toc-scroll").forEach((el) => {
+    let timer;
+    el.addEventListener(
+      "scroll",
+      () => {
+        el.classList.add("is-scrolling");
+        clearTimeout(timer);
+        timer = setTimeout(() => el.classList.remove("is-scrolling"), 800);
+      },
+      { passive: true },
+    );
+  });
+});

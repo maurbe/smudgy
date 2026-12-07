@@ -52,3 +52,10 @@ smudgy.backend.quadrants.linalg
    :members:
    :undoc-members:
 
+
+smudgy.backend.quadrants.hilbert
+--------------------------------
+
+.. automodule:: smudgy.backend.quadrants.hilbert
+   :members:
+   :undoc-members:

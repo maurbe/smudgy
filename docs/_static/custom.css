@@ -2,6 +2,25 @@
 @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,700;1,400&family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,700;1,400&display=swap');
 
 /* ============================================================
+   SIZES: change text and code sizes here. Everything in furo is
+   rem-based, so --smudgy-font-size scales text, sidebar and headings;
+   code sizes are relative to the surrounding text.
+   ============================================================ */
+:root {
+    --smudgy-font-size: 16px;         /* furo default: 16px */
+    --smudgy-code-size: 0.9em;       /* code blocks */
+    --smudgy-inline-code-size: 0.9em; /* `code` in running text */
+}
+html {
+    font-size: var(--smudgy-font-size);
+}
+@media (min-width: 97em) { /* furo enlarges text by 10% on wide screens */
+    html {
+        font-size: calc(var(--smudgy-font-size) * 1.1);
+    }
+}
+
+/* ============================================================
    PALETTE: one set of semantic colours, a light and a dark value
    of the same hue. conf.py maps furo's own variables onto these.
    Selectors follow furo: body[data-theme] + prefers-color-scheme
@@ -17,14 +36,12 @@ body {
     --smudgy-border: #e2e5ec;
     --smudgy-caption-bg: transparent;
     --smudgy-caption-fg: var(--smudgy-fg-muted);
-    --smudgy-code-bg: var(--smudgy-bg);
+    --smudgy-code-bg: #f1f3f7;
     --smudgy-code-fg: #1f2330;
-    --smudgy-code-border: #e2e5ec;
+    --smudgy-nav-bg: #e8ebf2;
 
     --smudgy-font-body: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     --smudgy-font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-    --smudgy-code-size: 0.85em;
-    --smudgy-inline-code-size: 0.8em;
 }
 body[data-theme="dark"] {
     --smudgy-accent: #8ba4f0;
@@ -36,9 +53,9 @@ body[data-theme="dark"] {
     --smudgy-border: #2e2f3d;
     --smudgy-caption-bg: transparent;
     --smudgy-caption-fg: var(--smudgy-fg-muted);
-    --smudgy-code-bg: var(--smudgy-bg);
+    --smudgy-code-bg: #1f2029;
     --smudgy-code-fg: #d9dee8;
-    --smudgy-code-border: #2e2f3d;
+    --smudgy-nav-bg: #262836;
 }
 @media (prefers-color-scheme: dark) {
     body[data-theme="auto"] {
@@ -51,9 +68,9 @@ body[data-theme="dark"] {
         --smudgy-border: #2e2f3d;
         --smudgy-caption-bg: transparent;
         --smudgy-caption-fg: var(--smudgy-fg-muted);
-        --smudgy-code-bg: var(--smudgy-bg);
+        --smudgy-code-bg: #1f2029;
         --smudgy-code-fg: #d9dee8;
-        --smudgy-code-border: #2e2f3d;
+        --smudgy-nav-bg: #262836;
     }
 }
 
@@ -64,9 +81,9 @@ body {
 
     /* myst-nb notebook cells use the same panel as code blocks */
     --mystnb-source-bg-color: var(--smudgy-code-bg);
-    --mystnb-source-border-color: var(--smudgy-code-border);
+    --mystnb-source-border-color: transparent;
     --mystnb-stdout-bg-color: var(--smudgy-code-bg);
-    --mystnb-stdout-border-color: var(--smudgy-code-border);
+    --mystnb-stdout-border-color: transparent;
     --mystnb-source-margin-color: var(--smudgy-accent);
 }
 
@@ -91,22 +108,27 @@ body[data-theme] .highlight {
     font-size: var(--smudgy-code-size);
 }
 div.highlight {
-    border: 1px solid var(--smudgy-code-border);
-    border-radius: 6px;
-}
-div.cell div.cell_input div.highlight,
-div.cell div.cell_output div.highlight {
     border: none;
+    border-radius: 6px;
 }
 /* Plain tokens: same weight/style in light and dark */
 html:not([data-lab]) body[data-theme] .highlight span { /* lab sets its own */
     font-weight: normal !important;
     font-style: normal !important;
 }
-code.literal,
-.sig-inline {
+body code.literal,
+body .sig-inline { /* body: beats furo's "p code.literal" border rule */
     font-size: var(--smudgy-inline-code-size);
-    border: 1px solid var(--smudgy-code-border);
+    background: var(--smudgy-code-bg);
+    border: none;
+    border-radius: 3px;
+    padding: 0.1em 0.3em;
+}
+
+/* the word "smudgy" (written as `smudgy`, see _ext/smudgy_wordmark.py) */
+.smudgy-name {
+    font-weight: 600;
+    color: var(--smudgy-accent);
 }
 
 /* ============================================================
@@ -148,8 +170,58 @@ h1, h2, h3, h4 {
     padding: 0.2em 0.5em;
     font-size: 0.9em;
 }
-.sidebar-tree .current-page > .reference {
-    color: var(--smudgy-accent);
+/* Current page: background + bold, no accent colour. Hovered items: the
+   same background, normal weight. Ancestors of the current page get no
+   background (furo's --color-sidebar-item-background--current). */
+.sidebar-tree .reference,
+.sidebar-tree .reference:hover {
+    color: var(--color-sidebar-link-text);
+}
+.sidebar-tree .toctree-l1 > .reference,
+.sidebar-tree .toctree-l1 > .reference:hover {
+    color: var(--color-sidebar-link-text--top-level);
+}
+.sidebar-tree .current > .reference {
+    font-weight: normal;
+}
+.sidebar-tree .current-page > .reference,
+.sidebar-tree .current-page > .reference:hover {
+    background: var(--smudgy-nav-bg);
+    color: var(--smudgy-fg);
+    font-weight: 600;
+}
+
+/* Scrollbars of the left nav and right toc: hidden until the panel is
+   hovered or scrolled (custom.js sets .is-scrolling), then fade in/out.
+   A registered colour property makes scrollbar-color transitionable. */
+@property --smudgy-scrollbar {
+    syntax: "<color>";
+    inherits: true;
+    initial-value: transparent;
+}
+.sidebar-scroll,
+.toc-scroll {
+    --smudgy-scrollbar: transparent;
+    scrollbar-color: var(--smudgy-scrollbar) transparent;
+    transition: --smudgy-scrollbar 0.4s ease-out;
+}
+.sidebar-scroll:hover,
+.sidebar-scroll.is-scrolling,
+.toc-scroll:hover,
+.toc-scroll.is-scrolling {
+    --smudgy-scrollbar: var(--color-foreground-border);
+    transition-duration: 0.15s;
+}
+@supports not (scrollbar-color: red blue) { /* older Safari */
+    .sidebar-scroll::-webkit-scrollbar,
+    .toc-scroll::-webkit-scrollbar {
+        width: 6px;
+    }
+    .sidebar-scroll::-webkit-scrollbar-thumb,
+    .toc-scroll::-webkit-scrollbar-thumb {
+        background: var(--smudgy-scrollbar);
+        border-radius: 3px;
+    }
 }
 
 /* ============================================================
