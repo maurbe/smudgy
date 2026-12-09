@@ -365,3 +365,69 @@ h2, h3 {
     from { opacity: 0; transform: translateY(-4px); }
     to { opacity: 1; transform: none; }
 }
+
+/* ============================================================
+   QUICK START: "Your first script" (code left, numbered steps right)
+   The "# 1 ..." comments in the code get badges (custom.js) that
+   match the numbers of the steps.
+   ============================================================ */
+.smudgy-steps .highlight pre {
+    font-size: 0.85em;
+}
+.smudgy-steps .highlight .smudgy-step::before {
+    content: attr(data-step);
+    display: inline-block;
+    min-width: 1.35em;
+    height: 1.35em;
+    margin-right: 0.35em;
+    border-radius: 50%;
+    background: var(--smudgy-accent);
+    color: var(--smudgy-bg);
+    font-style: normal;
+    font-weight: 600;
+    font-size: 0.85em;
+    line-height: 1.35em;
+    text-align: center;
+    vertical-align: 0.05em;
+}
+.smudgy-steps ol {
+    list-style: none;
+    counter-reset: smudgy-step;
+    margin: 0;
+    padding: 0;
+}
+.smudgy-steps ol > li {
+    counter-increment: smudgy-step;
+    position: relative;
+    margin: 0 0 0.75rem;
+    padding: 0.7rem 0.9rem 0.7rem 2.9rem;
+    border-radius: 8px;
+    background: var(--smudgy-surface);
+}
+.smudgy-steps ol > li::before {
+    content: counter(smudgy-step);
+    position: absolute;
+    left: 0.9rem;
+    top: 0.75rem;
+    width: 1.4rem;
+    height: 1.4rem;
+    border-radius: 50%;
+    background: var(--smudgy-accent);
+    color: var(--smudgy-bg);
+    font-family: var(--smudgy-font-mono);
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.4rem;
+    text-align: center;
+}
+.smudgy-steps ol > li > p {
+    margin: 0;
+}
+.smudgy-steps ol > li > p + p {
+    margin-top: 0.25rem;
+    font-size: 0.9em;
+    color: var(--smudgy-fg-muted);
+}
+.smudgy-steps .sd-col > :first-child {
+    margin-top: 0;
+}
