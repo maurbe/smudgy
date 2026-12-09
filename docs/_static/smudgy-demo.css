@@ -1,0 +1,303 @@
+/* smudgy live demo (see smudgy-demo.js). Colours come from the --smudgy-*
+   palette in custom.css, so light and dark follow the site theme. */
+
+.smudgy-demo {
+    margin: 1.5rem 0;
+    border: 1px solid var(--smudgy-border);
+    border-radius: 12px;
+    overflow: hidden;
+    background: var(--smudgy-bg);
+    font-size: 0.875rem;
+}
+.smudgy-demo button,
+.smudgy-demo select,
+.smudgy-demo input {
+    font: inherit;
+    color: inherit;
+}
+
+/* controls */
+.smd-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 0.75rem 1.25rem;
+    padding: 0.75rem 1rem;
+    background: var(--smudgy-surface);
+    border-bottom: 1px solid var(--smudgy-border);
+}
+.smd-field {
+    display: block;
+}
+.smd-label {
+    display: block;
+    margin-bottom: 0.3rem;
+    font-family: var(--smudgy-font-mono);
+    font-size: 0.75rem;
+    color: var(--smudgy-fg-muted);
+}
+.smd-label output {
+    font-weight: 600;
+    color: var(--smudgy-accent);
+}
+.smd-segs {
+    display: flex;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 8px;
+    background: var(--smudgy-nav-bg);
+}
+.smd-seg {
+    min-height: 2rem;
+    padding: 0 0.7rem;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    font-family: var(--smudgy-font-mono) !important;
+    font-size: 0.8rem !important;
+    color: var(--smudgy-fg-muted) !important;
+    cursor: pointer;
+}
+.smd-seg[aria-checked="true"] {
+    background: var(--smudgy-bg);
+    color: var(--smudgy-fg) !important;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+.smudgy-demo select {
+    min-height: 2.3rem;
+    padding: 0 0.5rem;
+    border: 1px solid var(--smudgy-border);
+    border-radius: 6px;
+    background: var(--smudgy-bg);
+    font-family: var(--smudgy-font-mono);
+}
+.smd-range {
+    min-width: 9rem;
+}
+.smd-range input {
+    width: 100%;
+    accent-color: var(--smudgy-accent);
+}
+.smd-checks {
+    display: flex;
+    gap: 0.9rem;
+    padding-bottom: 0.4rem;
+}
+.smd-checks label {
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+    cursor: pointer;
+}
+.smd-checks input {
+    accent-color: var(--smudgy-accent);
+}
+
+/* body: plot + side panel */
+.smd-body {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+}
+.smd-plot {
+    flex: 3 1 22rem;
+    align-items: flex-start;
+    min-width: 0;
+    display: flex;
+    gap: 0.6rem;
+    padding: 1rem;
+}
+.smd-stage {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    aspect-ratio: 1;
+    border-radius: 6px;
+    overflow: hidden;
+    background: #440154;
+}
+.smd-field-img,
+.smd-svg,
+.smd-veil {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+.smd-field-img {
+    image-rendering: pixelated;
+}
+.smd-svg {
+    touch-action: none;
+    user-select: none;
+}
+.smd-veil {
+    background: rgba(20, 20, 20, 0.55);
+}
+.smd-kernel {
+    fill: none;
+    stroke: rgba(255, 255, 255, 0.45);
+    stroke-width: 1;
+    stroke-dasharray: 3 3;
+}
+.smd-kernel.smd-active {
+    stroke: #fde725;
+    stroke-width: 2.5;
+    stroke-dasharray: none;
+}
+.smd-link {
+    stroke: #fff;
+    stroke-width: 1.2;
+    opacity: 0.8;
+}
+.smd-dot {
+    fill: #ff4b4b;
+    stroke: transparent;
+    stroke-width: 2;
+}
+.smd-dot.smd-nb {
+    stroke: #fff;
+}
+.smd-dot.smd-active {
+    stroke: #fde725;
+}
+.smd-cbar {
+    align-self: stretch;
+    width: 0.8rem;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.25rem;
+    font-family: var(--smudgy-font-mono);
+    font-size: 0.65rem;
+    color: var(--smudgy-fg-muted);
+}
+.smd-cbar-ramp {
+    flex: 1;
+    width: 0.75rem;
+    border-radius: 3px;
+    background: linear-gradient(0deg, #440154, #3b528b, #21918c, #5ec962, #fde725);
+}
+
+.smd-side {
+    flex: 2 1 15rem;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 1rem 1rem 1rem 0;
+}
+.smd-bottom {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0 1rem 1rem;
+}
+.smd-presets {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    color: var(--smudgy-fg-muted);
+}
+.smd-chip {
+    min-height: 2rem;
+    padding: 0 0.7rem;
+    border: 1px solid var(--smudgy-border);
+    border-radius: 999px;
+    background: var(--smudgy-bg);
+    cursor: pointer;
+}
+.smd-chip:hover,
+.smd-copy:hover {
+    border-color: var(--smudgy-accent);
+}
+.smd-help,
+.smd-note,
+.smd-foot {
+    margin: 0;
+    line-height: 1.5;
+    color: var(--smudgy-fg-muted);
+}
+.smd-help b {
+    color: var(--smudgy-fg);
+}
+.smd-note {
+    color: var(--color-admonition-title--warning, #ff9100);
+}
+.smd-foot {
+    font-size: 0.75rem;
+}
+.smd-stats {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.5rem;
+}
+.smd-stats > div {
+    padding: 0.45rem 0.6rem;
+    border-radius: 8px;
+    background: var(--smudgy-surface);
+}
+.smd-stats span {
+    display: block;
+    font-size: 0.75rem;
+    color: var(--smudgy-fg-muted);
+}
+.smd-stats b {
+    font-family: var(--smudgy-font-mono);
+    font-weight: 500;
+    font-size: 1rem;
+}
+.smudgy-demo .admonition {
+    margin: 0;
+}
+
+.smd-code {
+    border-radius: 6px;
+    background: var(--smudgy-code-bg);
+}
+.smd-code-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.4rem 0.5rem 0 0.9rem;
+    font-family: var(--smudgy-font-mono);
+    font-size: 0.75rem;
+    color: var(--smudgy-fg-muted);
+}
+.smd-copy {
+    min-height: 2rem;
+    padding: 0 0.6rem;
+    border: 1px solid var(--smudgy-border);
+    border-radius: 6px;
+    background: var(--smudgy-bg);
+    font-size: 0.75rem !important;
+    cursor: pointer;
+}
+.smudgy-demo .smd-hl {
+    display: block;
+    background: transparent;
+}
+.smudgy-demo .smd-hl pre {
+    margin: 0;
+    padding: 0.5rem 0.9rem 0.8rem;
+    font-size: 0.78rem;
+    line-height: 1.6;
+    overflow-x: auto;
+    background: transparent;
+}
+
+@media (max-width: 40em) {
+    .smd-side {
+        padding: 0 1rem 1rem;
+    }
+}
+
+/* Quick start figure cards: same image height, whole figure visible */
+.sd-card .sd-card-img-top {
+    height: 9.5rem;
+    object-fit: contain;
+    padding: 0.5rem;
+    background: #fff;
+    border-bottom: 1px solid var(--smudgy-border);
+}

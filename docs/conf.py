@@ -80,8 +80,8 @@ mathjax3_config = {
 
 html_theme = "furo"
 html_static_path = ["_static"]
-html_css_files = ["custom.css"]
-html_js_files = ["custom.js"]
+html_css_files = ["custom.css", "smudgy-demo.css"]
+html_js_files = ["custom.js", "smudgy-demo.js"]  # smudgy-demo: live demo on Quick start
 
 # Furo variables, identical for light and dark: every colour points at a
 # --smudgy-* palette variable from _static/custom.css, which holds the

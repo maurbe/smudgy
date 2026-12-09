@@ -1,5 +1,5 @@
 /* Fonts */
-@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,700;1,400&family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,700;1,400&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,700;1,400&family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,700;1,400&display=swap');
 
 /* ============================================================
    SIZES: change text and code sizes here. Everything in furo is
@@ -42,6 +42,14 @@ body {
 
     --smudgy-font-body: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     --smudgy-font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    --smudgy-font-display: 'Bricolage Grotesque', var(--smudgy-font-body);
+
+    /* sidebar section dots (decorative; viridis stops, see SIDEBAR) */
+    --smudgy-dot-1: var(--smudgy-accent);
+    --smudgy-dot-2: #21918c;
+    --smudgy-dot-3: #5ec962;
+    --smudgy-dot-4: #e0c800;
+    --smudgy-dot-5: #9aa1b2;
 }
 body[data-theme="dark"] {
     --smudgy-accent: #8ba4f0;
@@ -147,6 +155,19 @@ mjx-container[jax="CHTML"] {
 h1, h2, h3, h4 {
     font-weight: 500;
 }
+/* Display face for page titles and section headings only */
+h1, h2, h3 {
+    font-family: var(--smudgy-font-display);
+}
+h1 {
+    font-weight: 800;
+    letter-spacing: -0.035em;
+    line-height: 1.05;
+}
+h2, h3 {
+    font-weight: 600;
+    letter-spacing: -0.02em;
+}
 
 /* Inline icons in headings, text-sized */
 .inline-title-icon {
@@ -170,6 +191,30 @@ h1, h2, h3, h4 {
     padding: 0.2em 0.5em;
     font-size: 0.9em;
 }
+/* Section captions: small mono caps with a coloured dot per section */
+.sidebar-tree p.caption .caption-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6em;
+    padding: 0;
+    font-family: var(--smudgy-font-mono);
+    font-size: 0.75rem;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+.sidebar-tree p.caption .caption-text::before {
+    content: "";
+    flex: none;
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: var(--smudgy-dot-5);
+}
+.sidebar-tree p.caption:nth-of-type(1) .caption-text::before { background: var(--smudgy-dot-1); }
+.sidebar-tree p.caption:nth-of-type(2) .caption-text::before { background: var(--smudgy-dot-2); }
+.sidebar-tree p.caption:nth-of-type(3) .caption-text::before { background: var(--smudgy-dot-3); }
+.sidebar-tree p.caption:nth-of-type(4) .caption-text::before { background: var(--smudgy-dot-4); }
 /* Current page: background + bold, no accent colour. Hovered items: the
    same background, normal weight. Ancestors of the current page get no
    background (furo's --color-sidebar-item-background--current). */
