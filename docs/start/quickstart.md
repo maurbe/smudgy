@@ -57,21 +57,21 @@ Place particles, change the structure, kernel and number of neighbours, and watc
 
 ## Your first script
 
-A typical workflow has four steps:
+A typical workflow has four steps. The numbers in the code match the steps on the right; underlined parameters open a short description.
 
-1. **Build a {py:class}`~smudgy.pointcloud.PointCloud`** from positions of shape `(N, d)`, optional weights (e.g. masses) and a `boxsize` for periodic boundaries, and attach fields by name.
-2. **Set the shared parameters** with {py:meth}`~smudgy.pointcloud.PointCloud.global_setup`: `structure`, `kernel_name` and `num_neighbors`, used by every later call.
-3. **Compute the smoothing** with {py:meth}`~smudgy.pointcloud.PointCloud.compute_smoothing`. The nearest neighbours are found automatically.
-4. **Deposit or interpolate**, here a mass-weighted mean velocity and the mass map on a $128^3$ grid.
+::::{grid} 1 1 2 2
+:gutter: 3
+:class-container: smudgy-steps
+
+:::{grid-item}
+:columns: 12 12 7 7
 
 ```python
 import numpy as np
 import smudgy as sm
 
-N = 10_000
-boxsize = 1.0
-
-# 1. particles with masses and a velocity field
+# 1 particles, masses and a velocity field
+N, boxsize = 10_000, 1.0
 positions = np.random.uniform(0, boxsize, (N, 3))
 masses = np.ones(N)
 velocity = np.random.normal(size=(N, 3))
@@ -80,27 +80,57 @@ pc = sm.PointCloud(
     positions=positions,
     weights=masses,
     boxsize=boxsize,
-    backend="quadrants", arch="gpu",
+    backend="quadrants",
+    arch="gpu",
 )
 pc.add_fields("velocity", velocity)
 
-# 2. shared parameters
+# 2 shared parameters
 pc.global_setup(
     num_neighbors=32,
     structure="covariant",
     kernel_name="cubic_spline",
 )
 
-# 3. smoothing tensors from the 32 nearest neighbours
+# 3 smoothing tensors from 32 neighbours
 pc.compute_smoothing()
 
-# 4. mass-weighted mean velocity and mass map on a 128^3 grid
-v, m = pc.deposit("velocity", averaged=True, gridnums=128, return_weights=True)
+# 4 mean velocity and mass on a 128^3 grid
+v, m = pc.deposit(
+    "velocity",
+    averaged=True,
+    gridnums=128,
+    return_weights=True,
+)
 
 if pc.rank == 0:
     print(v.shape)  # (3, 128, 128, 128)
     print(m.shape)  # (128, 128, 128)
 ```
+
+:::
+
+:::{grid-item}
+:columns: 12 12 5 5
+
+1. **Build a {py:class}`~smudgy.pointcloud.PointCloud`**
+
+   Positions of shape `(N, d)`, optional weights (e.g. masses) and a `boxsize` for periodic boundaries. Attach fields by name with {py:meth}`~smudgy.pointcloud.PointCloud.add_fields`.
+
+2. **Set the shared parameters**
+
+   {py:meth}`~smudgy.pointcloud.PointCloud.global_setup` sets `structure`, `kernel_name` and `num_neighbors` once; every later call uses them.
+
+3. **Compute the smoothing**
+
+   {py:meth}`~smudgy.pointcloud.PointCloud.compute_smoothing` finds the nearest neighbours automatically, then the smoothing lengths or tensors.
+
+4. **Deposit or interpolate**
+
+   Here {py:meth}`~smudgy.pointcloud.PointCloud.deposit` gives the mass-weighted mean velocity and the mass map on a $128^3$ grid.
+
+:::
+::::
 
 ## Run it on many ranks
 

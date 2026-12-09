@@ -62,3 +62,16 @@ document.addEventListener("click", (event) => {
   block.after(hint);
   setTimeout(() => hint.remove(), 8000);
 }, true);
+
+/* Quick start: in the "Your first script" code, a comment "# 1 text" gets a
+   numbered badge (CSS ::before, so it is not part of the copied text) that
+   matches the steps list next to it; the copied comment is "# text". */
+document.addEventListener("DOMContentLoaded", () => {
+  document.querySelectorAll(".smudgy-steps .highlight .c1").forEach((span) => {
+    const m = /^# (\d) (.*)$/.exec(span.textContent);
+    if (!m) return;
+    span.dataset.step = m[1];
+    span.classList.add("smudgy-step");
+    span.textContent = "# " + m[2];
+  });
+});
