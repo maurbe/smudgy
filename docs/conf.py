@@ -28,6 +28,7 @@ extensions = [
     "myst_nb",
     # "myst_parser", already included in myst_nb
     "smudgy_wordmark",  # _ext/: renders `smudgy` as a styled name
+    "smudgy_params",  # _ext/: docstring data for the parameter cards
 ]
 
 napoleon_google_docstring = False
@@ -81,7 +82,11 @@ mathjax3_config = {
 html_theme = "furo"
 html_static_path = ["_static"]
 html_css_files = ["custom.css", "smudgy-demo.css"]
-html_js_files = ["custom.js", "smudgy-demo.js"]  # smudgy-demo: live demo on Quick start
+html_js_files = [
+    "custom.js",
+    "smudgy-demo.js",  # live demo on Quick start
+    "smudgy-params-ui.js",  # parameter cards in code blocks
+]
 
 # Furo variables, identical for light and dark: every colour points at a
 # --smudgy-* palette variable from _static/custom.css, which holds the
