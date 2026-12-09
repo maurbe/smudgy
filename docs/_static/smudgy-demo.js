@@ -20,6 +20,13 @@
 
   var KERNELS = ["tophat", "tsc", "gaussian", "lucy", "cubic_spline", "quintic_spline",
     "wendland_c2", "wendland_c4", "wendland_c6"];
+  // Display names, as in the kernel tutorial; the code panel keeps the
+  // kernel_name values themselves.
+  var KERNEL_LABELS = {
+    tophat: "Tophat", tsc: "TSC", gaussian: "Gaussian", lucy: "Lucy",
+    cubic_spline: "Cubic Spline", quintic_spline: "Quintic Spline",
+    wendland_c2: "Wendland C2", wendland_c4: "Wendland C4", wendland_c6: "Wendland C6"
+  };
   var SEPARABLE_KERNELS = ["tophat", "tsc", "gaussian"];
   var STRUCTURES = ["separable", "isotropic", "covariant"];
   var VIRIDIS = [[68, 1, 84], [71, 45, 123], [59, 82, 139], [44, 114, 142], [33, 145, 140],
@@ -178,7 +185,7 @@
         onclick: function () { st.structure = s; update(); } });
     });
     var kernelSel = el("select", { id: uid + "-k", onchange: function () { st.kernel = kernelSel.value; update(); } },
-      KERNELS.map(function (k) { return el("option", { value: k, text: k }); }));
+      KERNELS.map(function (k) { return el("option", { value: k, text: KERNEL_LABELS[k] }); }));
     var nngbIn = el("input", { type: "range", min: "2", max: "24", step: "1", id: uid + "-n",
       oninput: function () { st.nngb = +nngbIn.value; update(); } });
     var gridIn = el("input", { type: "range", min: "16", max: "96", step: "8", id: uid + "-g",
@@ -193,7 +200,7 @@
       el("div", { "class": "smd-field" }, [
         el("span", { "class": "smd-label", id: uid + "-sl", text: "structure" }),
         el("div", { "class": "smd-segs", role: "radiogroup", "aria-labelledby": uid + "-sl" }, structBtns)]),
-      el("label", { "class": "smd-field", "for": uid + "-k" }, [el("span", { "class": "smd-label", text: "kernel_name" }), kernelSel]),
+      el("label", { "class": "smd-field", "for": uid + "-k" }, [el("span", { "class": "smd-label", text: "kernel" }), kernelSel]),
       el("label", { "class": "smd-field smd-range", "for": uid + "-n" }, [
         el("span", { "class": "smd-label" }, [document.createTextNode("num_neighbors "), nngbOut]), nngbIn]),
       el("label", { "class": "smd-field smd-range", "for": uid + "-g" }, [
@@ -234,7 +241,7 @@
       el("div", {}, [el("span", { text: "grid" }), statG])]);
     var caution = el("div", { "class": "admonition caution", hidden: "hidden" }, [
       el("p", { "class": "admonition-title", text: "Caution" }),
-      el("p", { text: "The separable structure only supports tophat, tsc and gaussian; smudgy raises an error here." })]);
+      el("p", { text: "The separable structure only supports the Tophat, TSC and Gaussian kernels; smudgy raises an error here." })]);
     var fewNote = el("p", { "class": "smd-note", hidden: "hidden" });
     var pre = el("pre"), copyBtn = el("button", { type: "button", "class": "smd-copy", text: "Copy" });
     var code = el("div", { "class": "smd-code" }, [
@@ -307,7 +314,7 @@
       statH.textContent = N ? (hm / N).toFixed(3) : "–";
       fewNote.hidden = !(N > 0 && k < st.nngb);
       fewNote.textContent = "Only " + N + " particles: using " + Math.max(k, 0) + " neighbours instead of " + st.nngb + ".";
-      svg.setAttribute("aria-label", "Deposited mass map of " + N + " particles with " + st.structure + " " + st.kernel + " kernels");
+      svg.setAttribute("aria-label", "Deposited mass map of " + N + " particles with " + st.structure + " " + KERNEL_LABELS[st.kernel] + " kernels");
 
       var lines = [
         "import numpy as np",

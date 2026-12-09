@@ -69,7 +69,6 @@
     border: 1px solid var(--smudgy-border);
     border-radius: 6px;
     background: var(--smudgy-bg);
-    font-family: var(--smudgy-font-mono);
 }
 .smd-range {
     min-width: 9rem;
