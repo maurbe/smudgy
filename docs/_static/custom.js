@@ -37,3 +37,28 @@ document.addEventListener("DOMContentLoaded", () => {
     );
   });
 });
+
+/* After copying the install command, point to the MPI requirement: the one
+   step people tend to miss. Only for code blocks containing
+   "pip install smudgy"; the hint disappears after a few seconds.
+   Capture phase: copybutton swaps the button's icon on success, which would
+   detach event.target before a bubbling listener sees it. */
+document.addEventListener("click", (event) => {
+  const button = event.target.closest(".copybtn");
+  if (!button) return;
+  const block = button.closest("div[class*='highlight-']");
+  if (!block || !block.textContent.includes("pip install smudgy")) return;
+  if (block.nextElementSibling?.classList.contains("smudgy-copy-hint")) return;
+
+  const onInstallPage = !!document.getElementById("mpi-support");
+  const root = document.documentElement.dataset.content_root ?? "";
+  const hint = document.createElement("p");
+  hint.className = "smudgy-copy-hint";
+  hint.setAttribute("role", "status");
+  hint.innerHTML =
+    'Copied. smudgy needs an MPI library installed first: <a href="' +
+    (onInstallPage ? "#mpi-support" : root + "start/install.html#mpi-support") +
+    '">MPI support</a>.';
+  block.after(hint);
+  setTimeout(() => hint.remove(), 8000);
+}, true);

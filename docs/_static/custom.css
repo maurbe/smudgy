@@ -295,3 +295,73 @@ h2, h3 {
     height: 1.25rem;
     width: 1.25rem;
 }
+
+/* ============================================================
+   PARAMETER CARDS (smudgy-params-ui.js, data from _ext/smudgy_params.py)
+   ============================================================ */
+.highlight .smudgy-param {
+    cursor: help;
+    border-radius: 2px;
+    text-decoration: underline dotted var(--smudgy-accent);
+    text-decoration-thickness: 1.5px;
+    text-underline-offset: 3px;
+}
+.highlight .smudgy-param:hover,
+.highlight .smudgy-param:focus-visible,
+.highlight .smudgy-param[aria-describedby] {
+    background: var(--smudgy-accent-soft);
+    outline: none;
+}
+.smudgy-param-card {
+    position: absolute;
+    z-index: 100;
+    box-sizing: border-box;
+    padding: 0.7rem 0.85rem;
+    border: 1px solid var(--smudgy-border);
+    border-radius: 8px;
+    background: var(--smudgy-bg);
+    box-shadow: 0 12px 28px -16px rgba(31, 35, 48, 0.45);
+    font-size: 0.85rem;
+    line-height: 1.5;
+    color: var(--smudgy-fg);
+}
+.smudgy-param-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.25rem 0.6rem;
+}
+.smudgy-param-head code {
+    font-family: var(--smudgy-font-mono);
+    font-weight: 600;
+    color: var(--smudgy-accent);
+}
+.smudgy-param-head span {
+    font-family: var(--smudgy-font-mono);
+    font-size: 0.75rem;
+    color: var(--smudgy-fg-muted);
+}
+.smudgy-param-card p {
+    margin: 0.35rem 0 0.45rem;
+}
+.smudgy-param-card p code {
+    font-family: var(--smudgy-font-mono);
+    font-size: 0.9em;
+    background: var(--smudgy-code-bg);
+    border-radius: 3px;
+    padding: 0.05em 0.25em;
+}
+
+/* ============================================================
+   COPY HINT under the install command (custom.js)
+   ============================================================ */
+.smudgy-copy-hint {
+    margin: -0.6rem 0 1rem;
+    font-size: 0.85rem;
+    color: var(--smudgy-fg-muted);
+    animation: smudgy-hint-in 0.2s ease-out;
+}
+@keyframes smudgy-hint-in {
+    from { opacity: 0; transform: translateY(-4px); }
+    to { opacity: 1; transform: none; }
+}
