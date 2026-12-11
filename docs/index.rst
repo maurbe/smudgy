@@ -19,9 +19,11 @@
     :caption: Tutorials
     :maxdepth: 2
 
+    tutorials/tutorial_showcase
     tutorials/tutorial_interpolation
     tutorials/tutorial_deposition
     tutorials/tutorial_exploring_kernels
+    tutorials/tutorial_smoothing
 
 .. toctree::
     :caption: API

@@ -190,7 +190,7 @@ $$
 \nabla f (\mathbfit{x}) = \sum_{i \in \mathcal{N}} \frac{m_i}{\rho_i} f_i \, \nabla W(\mathbfit{x} - \mathbfit{x}_i, \, h_i),
 $$
 
-and analogously for the divergence and curl of a vector field $\mathbfit{v}$, with $f_i \nabla W$ replaced by $\mathbfit{v}_i \cdot \nabla W$ and $\mathbfit{v}_i \times \nabla W$, respectively.
+and analogously for the divergence and curl of a vector field $\mathbfit{v}$, with $f_i \nabla W$ replaced by $\mathbfit{v}_i \cdot \nabla W$ and $\nabla W \times \mathbfit{v}_i$, respectively.
 
 In `smudgy` these values can be computed using the {py:meth}`~smudgy.pointcloud.PointCloud.interpolate` method by passing the particle field ($f_i$) and the query positions ($\mathbfit{x}$),
 

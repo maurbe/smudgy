@@ -115,11 +115,11 @@ def interpolate(
     if mode == "curl":
         if dim == 2:
             curl = (
-                fields[..., 0] * w_grad[..., 1, None]
-                - fields[..., 1] * w_grad[..., 0, None]
+                w_grad[..., 0, None] * fields[..., 1]
+                - w_grad[..., 1, None] * fields[..., 0]
             )
             return np.einsum("...kf,...k->...f", curl, weights)
 
         else:
-            curl = np.cross(fields, w_grad[..., None, :], axis=-1)
+            curl = np.cross(w_grad[..., None, :], fields, axis=-1)
             return np.einsum("...kfd,...k->...fd", curl, weights)

@@ -396,11 +396,11 @@ def _curl_kernel(
             for f in qd.static(range(F)):
                 if qd.static(dim == 2):
                     acc[f, 0] += (
-                        fields[j, f, 0] * grad_w[1] - fields[j, f, 1] * grad_w[0]
+                        grad_w[0] * fields[j, f, 1] - grad_w[1] * fields[j, f, 0]
                     )
                 else:
                     fv = qd.Vector([fields[j, f, a] for a in qd.static(range(3))])
-                    c = fv.cross(grad_w)
+                    c = grad_w.cross(fv)
                     for a in qd.static(range(3)):
                         acc[f, a] += c[a]
         for f in qd.static(range(F)):

@@ -300,3 +300,158 @@
     background: #fff;
     border-bottom: 1px solid var(--smudgy-border);
 }
+
+/* smoothing demo (see smudgy-smoothing-demo.js); reuses the smd-* controls */
+.smudgy-smoothing-demo {
+    margin: 1.5rem 0;
+    border: 1px solid var(--smudgy-border);
+    border-radius: 12px;
+    overflow: hidden;
+    background: var(--smudgy-bg);
+    font-size: 0.875rem;
+}
+.smudgy-smoothing-demo button,
+.smudgy-smoothing-demo input {
+    font: inherit;
+    color: inherit;
+}
+.sms-stepper {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+.sms-stepper .smd-chip:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+.smd-seg[aria-pressed="true"] {
+    background: var(--smudgy-bg);
+    color: var(--smudgy-fg) !important;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+.sms-body {
+    display: flex;
+    align-items: stretch;
+    gap: 0.75rem;
+    padding: 1rem 1rem 0.5rem;
+}
+.sms-stage {
+    position: relative;
+    flex: 0 0 58%;
+    aspect-ratio: 1;
+    border: 1px solid var(--smudgy-border);
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--smudgy-surface);
+}
+.sms-img,
+.sms-stage .smd-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+.sms-link {
+    stroke: #111;
+    stroke-width: 1;
+    opacity: 0.45;
+}
+.sms-ring {
+    fill: none;
+    stroke: #111;
+    stroke-width: 1.4;
+}
+.sms-ring-key {
+    stroke-width: 3.2;
+}
+.sms-outline {
+    fill: none;
+    stroke: #3f007d;
+    stroke-width: 2;
+}
+.sms-ghost {
+    stroke: #8a8fa0;
+    stroke-width: 1.5;
+    stroke-dasharray: 6 4;
+}
+.sms-ghost-alt {
+    stroke: #ff3b3b;
+    opacity: 0.8;
+}
+.sms-axis {
+    stroke: #3f007d;
+    stroke-width: 1.2;
+    stroke-dasharray: 2 3;
+}
+.sms-dot {
+    fill: #8a8fa0;
+    stroke: rgba(0, 0, 0, 0.35);
+    stroke-width: 1;
+}
+.sms-dot.sms-active {
+    fill: #ff3b3b;
+    stroke: #fff;
+    stroke-width: 2;
+}
+.sms-cbar {
+    width: 1.6rem;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.2rem 0;
+    font-family: var(--smudgy-font-mono);
+    font-size: 0.65rem;
+    color: var(--smudgy-fg-muted);
+    white-space: nowrap;
+}
+.sms-cbar-ramp {
+    flex: 1;
+    width: 0.75rem;
+    border-radius: 3px;
+    background: linear-gradient(0deg, #3f007d, #54278f, #6a51a3, #807dba, #9e9ac8, #bcbddc, #dadaeb, #efedf5, #fcfbfd);
+    border: 1px solid var(--smudgy-border);
+}
+.sms-card {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+}
+.sms-card-title {
+    font-weight: 600;
+    color: var(--smudgy-fg);
+}
+.sms-card-text {
+    margin: 0;
+    line-height: 1.5;
+    color: var(--smudgy-fg-muted);
+}
+.sms-card-math {
+    padding: 0.45rem 0.6rem;
+    border-radius: 6px;
+    background: var(--smudgy-code-bg);
+    font-family: var(--smudgy-font-mono);
+    font-size: 0.8rem;
+}
+.sms-nums {
+    margin-top: auto;
+}
+.sms-nums b {
+    font-size: 0.85rem;
+}
+.sms-help {
+    padding: 0 1rem 1rem;
+}
+@media (max-width: 40em) {
+    .sms-body {
+        flex-direction: column;
+    }
+    .sms-stage {
+        flex-basis: auto;
+    }
+    .sms-cbar {
+        display: none;
+    }
+}

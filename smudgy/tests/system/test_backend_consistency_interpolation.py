@@ -130,6 +130,36 @@ def test_backend_consistency_at_particle_positions(dim, structure, kernel_name):
     _assert_backends_agree(f_numpy, f_qd, structure)
 
 
+@pytest.mark.parametrize("backend", ["numpy", "quadrants"])
+@pytest.mark.parametrize("dim", DIMS)
+def test_curl_and_divergence_signs(backend, dim):
+    """Rigid rotation has curl +2 (about z); uniform expansion has divergence +dim."""
+    rng = np.random.default_rng(1)
+    positions = rng.uniform(0, 1, size=(4000, dim))
+    r = positions - 0.5
+    rotation = np.zeros_like(r)
+    rotation[:, 0], rotation[:, 1] = -r[:, 1], r[:, 0]
+
+    pc = PointCloud(positions, verbose=False, backend=backend, arch="cpu")
+    pc.global_setup(structure="isotropic", kernel_name="cubic_spline", num_neighbors=32)
+    pc.find_neighbors()
+    pc.compute_smoothing()
+    pc.compute_density()
+    pc.add_fields(["rotation", "expansion"], [rotation, r])
+
+    queries = 0.5 + rng.uniform(-0.2, 0.2, size=(200, dim))
+    curl = pc.interpolate("rotation", query_positions=queries, mode="curl")
+    div = pc.interpolate("expansion", query_positions=queries, mode="divergence")
+
+    curl = curl.reshape(len(queries), -1)  # (N, 1) in 2D, (N, 3) in 3D
+    div = div.reshape(len(queries))
+    curl_z = curl[:, -1]
+    assert 1.5 < np.median(curl_z) < 2.5
+    assert 0.75 * dim < np.median(div) < 1.25 * dim
+    if dim == 3:
+        assert np.all(np.abs(np.median(curl[:, :2], axis=0)) < 0.2)
+
+
 if __name__ == "__main__":
     import sys
 

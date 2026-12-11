@@ -85,6 +85,7 @@ html_css_files = ["custom.css", "smudgy-demo.css"]
 html_js_files = [
     "custom.js",
     "smudgy-demo.js",  # live demo on Quick start
+    "smudgy-smoothing-demo.js",  # normalised-distance demo in the smoothing tutorial
     "smudgy-params-ui.js",  # parameter cards in code blocks
 ]
 
