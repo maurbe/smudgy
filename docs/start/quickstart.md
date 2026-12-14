@@ -16,9 +16,9 @@ pip install smudgy
 :gutter: 3
 
 :::{grid-item-card} Smooth
-:img-top: ../tutorials/kernel_shapes.png
-:img-alt: Profiles of the nine smudgy kernels
-:link: ../tutorials/tutorial_exploring_kernels
+:img-top: figures/quickstart_smooth.png
+:img-alt: A covariant kernel stretched along a filament of particles, from the smoothing tutorial
+:link: ../tutorials/tutorial_smoothing
 :link-type: doc
 
 Adaptive smoothing lengths or tensors from each particle's nearest neighbours.
@@ -26,9 +26,9 @@ Adaptive smoothing lengths or tensors from each particle's nearest neighbours.
 :::
 
 :::{grid-item-card} Interpolate
-:img-top: ../tutorials/interpolation/interpolation_1d.png
-:img-alt: A density profile interpolated from noisy samples
-:link: ../tutorials/tutorial_interpolation
+:img-top: figures/quickstart_interpolate.jpg
+:img-alt: Interpolated pressure and streamlines of the Taylor-Green vortex
+:link: ../tutorials/interpolation/interpolation_2d
 :link-type: doc
 
 Fields, gradients, divergence and curl at any query positions.
@@ -36,9 +36,9 @@ Fields, gradients, divergence and curl at any query positions.
 :::
 
 :::{grid-item-card} Deposit
-:img-top: ../tutorials/deposition/projection_comparison.png
-:img-alt: Isotropic and covariant deposition of a spiral
-:link: ../tutorials/tutorial_deposition
+:img-top: figures/quickstart_deposit.jpg
+:img-alt: Projected dark matter, gas and stars of a TNG50 box, from the showcase
+:link: ../tutorials/tutorial_showcase
 :link-type: doc
 
 Mass maps and weight-averaged fields on 1D, 2D and 3D grids.

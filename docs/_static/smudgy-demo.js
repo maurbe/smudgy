@@ -196,6 +196,14 @@
     var logIn = el("input", { type: "checkbox", id: uid + "-l",
       onchange: function () { st.logScale = logIn.checked; update(); } });
 
+    var presets = el("div", { "class": "smd-field smd-presets" }, [
+      el("span", { "class": "smd-label", text: "dataset" }),
+      el("div", { "class": "smd-chips" },
+        [["Filament", "filament"], ["Clusters", "clusters"], ["Random", "random"], ["Clear", "clear"]].map(function (p) {
+          return el("button", { type: "button", "class": "smd-chip", text: p[0],
+            onclick: function () { st.pts = p[1] === "clear" ? [] : preset(p[1]); st.hover = -1; update(); } });
+        }))]);
+
     var controls = el("div", { "class": "smd-controls" }, [
       el("div", { "class": "smd-field" }, [
         el("span", { "class": "smd-label", id: uid + "-sl", text: "structure" }),
@@ -207,7 +215,8 @@
         el("span", { "class": "smd-label" }, [document.createTextNode("gridnums "), gridOut]), gridIn]),
       el("div", { "class": "smd-checks" }, [
         el("label", { "for": uid + "-s" }, [showK, document.createTextNode(" kernels")]),
-        el("label", { "for": uid + "-l" }, [logIn, document.createTextNode(" log scale")])])
+        el("label", { "for": uid + "-l" }, [logIn, document.createTextNode(" log scale")])]),
+      presets
     ]);
 
     // ---- plot -----------------------------------------------------------
@@ -223,11 +232,6 @@
     ]);
 
     // ---- side panel -----------------------------------------------------
-    var presets = el("div", { "class": "smd-presets" }, [el("span", { text: "Start from" })].concat(
-      [["Filament", "filament"], ["Clusters", "clusters"], ["Random", "random"], ["Clear", "clear"]].map(function (p) {
-        return el("button", { type: "button", "class": "smd-chip", text: p[0],
-          onclick: function () { st.pts = p[1] === "clear" ? [] : preset(p[1]); st.hover = -1; update(); } });
-      })));
     var nbHint = el("span", {});
     var help = el("p", { "class": "smd-help" }, [
       el("b", { text: "Click" }), document.createTextNode(" to add a particle, "),
@@ -239,7 +243,7 @@
       el("div", {}, [el("span", { text: "particles" }), statN]),
       el("div", {}, [statHL, statH]),
       el("div", {}, [el("span", { text: "grid" }), statG])]);
-    var caution = el("div", { "class": "admonition caution", hidden: "hidden" }, [
+    var caution = el("div", { "class": "admonition danger", hidden: "hidden" }, [
       el("p", { "class": "admonition-title", text: "Caution" }),
       el("p", { text: "The separable structure only supports the Tophat, TSC and Gaussian kernels; smudgy raises an error here." })]);
     var fewNote = el("p", { "class": "smd-note", hidden: "hidden" });
@@ -251,7 +255,7 @@
       el("section", { "class": "highlight smd-hl notranslate" }, [pre])]);
     var foot = el("p", { "class": "smd-foot", text: "In-browser preview: kernels are sampled at cell centres. " +
       "smudgy integrates each kernel over the cell (integration_method), so small kernels deposit more accurately." });
-    var side = el("div", { "class": "smd-side" }, [presets, help, stats, caution, fewNote]);
+    var side = el("div", { "class": "smd-side" }, [help, stats, caution, fewNote]);
 
     root.appendChild(controls);
     root.appendChild(el("div", { "class": "smd-body" }, [plot, side]));

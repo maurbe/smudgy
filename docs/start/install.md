@@ -2,19 +2,23 @@
 
 You can install `smudgy` in several ways. `smudgy` depends on [Quadrants](https://github.com/Genesis-Embodied-AI/quadrants) and on [mpi4py](https://mpi4py.github.io/), which requires an MPI library on your system, so make sure MPI is installed first (see the {ref}`mpi-support` section below).
 
+::::{container} smudgy-numbered
+
 1. Install from PyPI (recommended)
 
-```bash
-pip install smudgy
-```
+   ```bash
+   pip install smudgy
+   ```
 
 2. To build from source, clone the repository and install
 
-```bash
-git clone https://github.com/maurbe/smudgy.git
-cd smudgy
-pip install .
-```
+   ```bash
+   git clone https://github.com/maurbe/smudgy.git
+   cd smudgy
+   pip install .
+   ```
+
+::::
 
 (mpi-support)=
 ## MPI Support
