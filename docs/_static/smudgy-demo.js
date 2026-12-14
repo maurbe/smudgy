@@ -213,10 +213,12 @@
         el("span", { "class": "smd-label" }, [document.createTextNode("num_neighbors "), nngbOut]), nngbIn]),
       el("label", { "class": "smd-field smd-range", "for": uid + "-g" }, [
         el("span", { "class": "smd-label" }, [document.createTextNode("gridnums "), gridOut]), gridIn]),
-      el("div", { "class": "smd-checks" }, [
-        el("label", { "for": uid + "-s" }, [showK, document.createTextNode(" kernels")]),
-        el("label", { "for": uid + "-l" }, [logIn, document.createTextNode(" log scale")])]),
-      presets
+      // second row: dataset presets on the left, display toggles on the right
+      el("div", { "class": "smd-row2" }, [
+        presets,
+        el("div", { "class": "smd-checks" }, [
+          el("label", { "for": uid + "-s" }, [showK, document.createTextNode(" kernels")]),
+          el("label", { "for": uid + "-l" }, [logIn, document.createTextNode(" log scale")])])])
     ]);
 
     // ---- plot -----------------------------------------------------------
