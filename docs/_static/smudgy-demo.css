@@ -193,11 +193,12 @@
     padding: 0 1rem 1rem;
 }
 .smd-presets {
+    flex-basis: 100%;   /* second row of the control bar */
+}
+.smd-chips {
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
     gap: 0.4rem;
-    color: var(--smudgy-fg-muted);
 }
 .smd-chip {
     min-height: 2rem;
@@ -292,12 +293,11 @@
     }
 }
 
-/* Quick start figure cards: same image height, whole figure visible */
+/* Quick start figure cards: images cropped to 16:10 (start/figures/), filling the card top */
 .sd-card .sd-card-img-top {
-    height: 9.5rem;
-    object-fit: contain;
-    padding: 0.5rem;
-    background: #fff;
+    aspect-ratio: 16 / 10;
+    height: auto;
+    object-fit: cover;
     border-bottom: 1px solid var(--smudgy-border);
 }
 
@@ -319,10 +319,6 @@
     display: flex;
     align-items: center;
     gap: 0.4rem;
-}
-.sms-stepper .smd-chip:disabled {
-    opacity: 0.4;
-    cursor: default;
 }
 .smd-seg[aria-pressed="true"] {
     background: var(--smudgy-bg);

@@ -3,7 +3,7 @@
  *
  * Mounts into every <div class="smudgy-smoothing-demo"></div> on a page.
  * Grey particles (a filament plus a few strays) can be dragged; clicking a
- * particle selects it (red). A stepper walks through the construction of its
+ * particle selects it (red). Numbered step buttons walk through the construction of its
  * kernel:
  *   1. the K nearest neighbours (self included) and h = distance to the K-th;
  *      isotropic support |x - x_i| / h <= 1 (Euclidean distance);
@@ -113,10 +113,6 @@
     var uid = "sms" + Math.random().toString(36).slice(2, 8);
 
     // ---- controls -------------------------------------------------------
-    var prev = el("button", { type: "button", "class": "smd-chip", text: "\u2190 Prev",
-      onclick: function () { go(st.step - 1); } });
-    var next = el("button", { type: "button", "class": "smd-chip", text: "Next \u2192",
-      onclick: function () { go(st.step + 1); } });
     var chips = STEPS.map(function (S, k) {
       return el("button", { type: "button", "class": "smd-seg", "aria-pressed": "false",
         title: S.title, text: String(k + 1), onclick: function () { go(k); } });
@@ -132,7 +128,7 @@
     root.appendChild(el("div", { "class": "smd-controls" }, [
       el("div", { "class": "smd-field" }, [
         el("span", { "class": "smd-label", text: "step" }),
-        el("div", { "class": "sms-stepper" }, [prev, el("div", { "class": "smd-segs" }, chips), next])]),
+        el("div", { "class": "sms-stepper" }, [el("div", { "class": "smd-segs" }, chips)])]),
       el("label", { "class": "smd-field smd-range", "for": uid + "-k" }, [
         el("span", { "class": "smd-label" }, [document.createTextNode("num_neighbors "), kOut]), kIn]),
       el("label", { "class": "smd-field smd-range", "for": uid + "-r" }, [
@@ -195,7 +191,6 @@
       sm = smoothing(st.pts, st.sel, st.K, RATIOS[st.ratio]);
       kIn.value = st.K; kOut.textContent = st.K;
       rIn.value = st.ratio; rOut.textContent = RATIOS[st.ratio];
-      prev.disabled = st.step === 0; next.disabled = st.step === STEPS.length - 1;
       chips.forEach(function (c, k) { c.setAttribute("aria-pressed", k === st.step ? "true" : "false"); });
       paint();
       draw();
