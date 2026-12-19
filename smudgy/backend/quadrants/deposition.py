@@ -289,11 +289,16 @@ def _make_fixed_grid_kernel(dim, stencil_fn, K, SHIFT):
     """Build the fixed-grid deposition kernel for one (stencil, dim).
 
     Per particle, the K weights and K (wrapped) cell indices of every axis
-    are computed once; the K**dim stencil loop is then fully unrolled
-    (qd.static), so all weight/index lookups are static and the periodic
-    wrap is done K*dim times instead of once per stencil point. Out-of-grid
-    stencil points are skipped for non-periodic grids.
+    are computed once, so the periodic wrap is done K*dim times instead of
+    once per stencil point. The K**(dim-1) points of the outer axes are then
+    visited in a runtime loop and the K points of the last axis are
+    unrolled (qd.static). Fully unrolling all K**dim points made the code
+    size, and with it compile time and memory, grow as K**dim (3D bspline6:
+    216 copies, minutes and several GB per process) for no speed gain.
+    Out-of-grid stencil points are skipped for non-periodic grids.
     """
+    last = dim - 1  # compile-time constant (closure)
+    n_outer = K**last
 
     @qd.kernel
     def kernel(
@@ -327,24 +332,27 @@ def _make_fixed_grid_kernel(dim, stencil_fn, K, SHIFT):
 
             w_particle = particle_weights[p]
 
-            if qd.static(dim == 1):
-                for ox in qd.static(range(K)):
-                    if ok[0, ox]:
-                        _grid_add(
-                            grid_weights,
-                            grid_fields,
-                            particle_fields,
-                            dropped,
-                            brick,
-                            p,
-                            qd.Vector([idx[0, ox]]),
-                            wgt[0, ox] * w_particle,
-                            dim,
-                        )
-            elif qd.static(dim == 2):
-                for ox in qd.static(range(K)):
-                    for oy in qd.static(range(K)):
-                        if ok[0, ox] and ok[1, oy]:
+            for s in range(n_outer):  # outer axes, last axis varies fastest
+                cell = qd.Vector.zero(qd.i32, dim)
+                inside = 1
+                w_outer = 1.0
+                for d in qd.static(range(last)):
+                    o = (s // (K ** (last - 1 - d))) % K
+                    inside = inside & ok[d, o]
+                    cell[d] = idx[d, o]
+                    # same product order as wgt[0] * wgt[1] * ... * w_particle
+                    if qd.static(d == 0):
+                        w_outer = wgt[d, o]
+                    else:
+                        w_outer = w_outer * wgt[d, o]
+                if inside:
+                    for oz in qd.static(range(K)):  # last axis, unrolled
+                        if ok[last, oz]:
+                            c = cell
+                            c[last] = idx[last, oz]
+                            w = wgt[last, oz]
+                            if qd.static(dim > 1):
+                                w = w_outer * wgt[last, oz]
                             _grid_add(
                                 grid_weights,
                                 grid_fields,
@@ -352,26 +360,10 @@ def _make_fixed_grid_kernel(dim, stencil_fn, K, SHIFT):
                                 dropped,
                                 brick,
                                 p,
-                                qd.Vector([idx[0, ox], idx[1, oy]]),
-                                wgt[0, ox] * wgt[1, oy] * w_particle,
+                                c,
+                                w * w_particle,
                                 dim,
                             )
-            else:
-                for ox in qd.static(range(K)):
-                    for oy in qd.static(range(K)):
-                        for oz in qd.static(range(K)):
-                            if ok[0, ox] and ok[1, oy] and ok[2, oz]:
-                                _grid_add(
-                                    grid_weights,
-                                    grid_fields,
-                                    particle_fields,
-                                    dropped,
-                                    brick,
-                                    p,
-                                    qd.Vector([idx[0, ox], idx[1, oy], idx[2, oz]]),
-                                    wgt[0, ox] * wgt[1, oy] * wgt[2, oz] * w_particle,
-                                    dim,
-                                )
 
     return kernel
 
