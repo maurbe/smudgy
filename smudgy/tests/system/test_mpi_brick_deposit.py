@@ -16,7 +16,7 @@ import sys
 
 import numpy as np
 import pytest
-from _mpi_launch import MPIEXEC, mpi_env
+from _mpi_launch import MPIEXEC, mpi_env, ranks_reported
 
 RTOL, ATOL = 1e-5, 1e-6
 
@@ -168,11 +168,7 @@ def _run(tmp_path, n_ranks):
         timeout=600,
     )
     assert result.returncode == 0, result.stderr
-    seen = {
-        int(line.split()[1])
-        for line in result.stdout.splitlines()
-        if line.startswith("RANK")
-    }
+    seen = ranks_reported(result.stdout)
     assert seen == set(range(n_ranks)), (seen, result.stdout)
     return np.load(out_path)
 

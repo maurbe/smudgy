@@ -10,7 +10,7 @@ Run via pytest (the test spawns mpiexec itself):
 import subprocess
 import sys
 
-from _mpi_launch import MPIEXEC, mpi_env
+from _mpi_launch import MPIEXEC, mpi_env, ranks_reported
 
 
 def _run_under_mpi():
@@ -31,11 +31,7 @@ def test_two_ranks_visible():
     )
     assert result.returncode == 0, result.stderr
 
-    seen_ranks = {
-        int(line.split()[1])
-        for line in result.stdout.splitlines()
-        if line.startswith("RANK")
-    }
+    seen_ranks = ranks_reported(result.stdout)
     assert seen_ranks == {0, 1}
 
 

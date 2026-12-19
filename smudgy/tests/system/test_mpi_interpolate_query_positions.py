@@ -27,7 +27,7 @@ import sys
 import numpy as np
 import pytest
 
-from _mpi_launch import MPIEXEC, mpi_env
+from _mpi_launch import MPIEXEC, mpi_env, ranks_reported
 
 
 def _make_dataset(mode, rng, dim=3):
@@ -188,11 +188,7 @@ def _mpiexec(n_ranks, args, timeout=90):
             f"{timeout}s -- likely a deadlock."
         ) from exc
     assert result.returncode == 0, result.stderr
-    seen_ranks = {
-        int(line.split()[1])
-        for line in result.stdout.splitlines()
-        if line.startswith("RANK")
-    }
+    seen_ranks = ranks_reported(result.stdout)
     assert seen_ranks == set(range(n_ranks)), (seen_ranks, result.stdout, result.stderr)
 
 

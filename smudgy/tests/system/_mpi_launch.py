@@ -6,6 +6,7 @@ script (the script's directory is on ``sys.path``).
 """
 
 import os
+import re
 import shutil
 import sys
 
@@ -35,3 +36,13 @@ def mpi_env():
     env = dict(os.environ)
     env.setdefault("FI_PROVIDER", "tcp")
     return env
+
+
+def ranks_reported(stdout, marker="RANK"):
+    """Ranks that printed ``f"{marker} {rank} ..."`` to the shared stdout.
+
+    The ranks write to one pipe, so their lines can interleave without a
+    newline in between (``"RANK 1 DONERANK 2 DONE"``); match the marker
+    anywhere instead of at line starts.
+    """
+    return {int(r) for r in re.findall(rf"{re.escape(marker)} (\d+)", stdout)}

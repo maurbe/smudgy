@@ -19,7 +19,7 @@ import sys
 import numpy as np
 import pytest
 
-from _mpi_launch import MPIEXEC, mpi_env
+from _mpi_launch import MPIEXEC, mpi_env, ranks_reported
 
 
 def _run_props_under_mpi(out_path, n, dist_mode, periodic):
@@ -232,11 +232,7 @@ def _mpiexec(n_ranks, args):
         text=True,
     )
     assert result.returncode == 0, result.stderr
-    seen_ranks = {
-        int(line.split()[1])
-        for line in result.stdout.splitlines()
-        if line.startswith("RANK")
-    }
+    seen_ranks = ranks_reported(result.stdout)
     assert seen_ranks == set(range(n_ranks)), (seen_ranks, result.stdout, result.stderr)
 
 

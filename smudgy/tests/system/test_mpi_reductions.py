@@ -19,7 +19,7 @@ import sys
 
 import numpy as np
 
-from _mpi_launch import MPIEXEC, mpi_env
+from _mpi_launch import MPIEXEC, mpi_env, ranks_reported
 
 
 def _run_under_mpi():
@@ -89,8 +89,8 @@ def test_buffer_reductions():
         timeout=300,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    ok = sorted(line for line in result.stdout.splitlines() if line.startswith("OK "))
-    assert ok == ["OK 0", "OK 1", "OK 2"]
+    ok = ranks_reported(result.stdout, "OK")
+    assert ok == {0, 1, 2}, result.stdout
 
 
 if __name__ == "__main__":

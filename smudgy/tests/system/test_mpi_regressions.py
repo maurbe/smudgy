@@ -9,7 +9,7 @@
 import subprocess
 import sys
 
-from _mpi_launch import MPIEXEC, mpi_env
+from _mpi_launch import MPIEXEC, mpi_env, ranks_reported
 
 
 def _run_under_mpi():
@@ -60,8 +60,8 @@ def test_divergent_rank_inputs_do_not_deadlock():
         timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    ok = sorted(line for line in result.stdout.splitlines() if line.startswith("OK "))
-    assert ok == [f"OK {r}" for r in range(4)]
+    ok = ranks_reported(result.stdout, "OK")
+    assert ok == set(range(4)), result.stdout
 
 
 if __name__ == "__main__":
