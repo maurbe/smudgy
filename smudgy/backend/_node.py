@@ -23,6 +23,22 @@ _LOCAL_ENV = (
 )
 
 
+def _msmpi_local():
+    """``(rank, size)`` for an MS-MPI job confined to this machine, else None.
+
+    MS-MPI exports no node-local rank, but its ``mpiexec`` sets
+    ``MSMPI_LOCAL_ONLY=1`` when the whole job runs on the local host
+    (``src/mpi/mpiexec/mpiexec.cpp``), so every rank shares this node and
+    the global ``PMI_RANK`` / ``PMI_SIZE`` are the node-local ones.
+    """
+    if os.environ.get("MSMPI_LOCAL_ONLY") != "1":
+        return None
+    try:
+        return int(os.environ["PMI_RANK"]), max(1, int(os.environ["PMI_SIZE"]))
+    except (KeyError, ValueError):
+        return None
+
+
 def node_local():
     """``(local_rank, local_size)`` of this process among the ranks on its node.
 
@@ -40,7 +56,7 @@ def node_local():
                 return int(rank), max(1, int(size))
             except ValueError:
                 continue
-    return 0, 1
+    return _msmpi_local() or (0, 1)
 
 
 def cpu_threads():

@@ -34,6 +34,21 @@ def test_cores_split_between_ranks(two_ranks, monkeypatch):
     assert _node.cpu_threads() == 3
 
 
+def test_msmpi_local_only_job(monkeypatch):
+    """MS-MPI exports no local rank; a local-only job uses PMI_RANK/PMI_SIZE."""
+    for rank_var, size_var in _node._LOCAL_ENV:
+        monkeypatch.delenv(rank_var, raising=False)
+        monkeypatch.delenv(size_var, raising=False)
+    monkeypatch.setenv("PMI_RANK", "2")
+    monkeypatch.setenv("PMI_SIZE", "3")
+    monkeypatch.delenv("MSMPI_LOCAL_ONLY", raising=False)
+    assert _node._msmpi_local() is None  # job may span several hosts
+    monkeypatch.setenv("MSMPI_LOCAL_ONLY", "1")
+    assert _node._msmpi_local() == (2, 3)
+    monkeypatch.setenv("PMI_SIZE", "bogus")
+    assert _node._msmpi_local() is None
+
+
 def test_gpu_env_cuda(two_ranks, monkeypatch):
     monkeypatch.setattr(_node, "_cuda_device_count", lambda: 4)
     assert _node.gpu_env("cuda") == {"CUDA_VISIBLE_DEVICES": "1"}
