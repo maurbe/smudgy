@@ -2,9 +2,9 @@ name: Continuous Integration
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
-    branches: [main]
+    branches: [main, dev]
   workflow_dispatch:
   # release.yml calls this workflow so publishing is gated on the full matrix
   workflow_call:
@@ -62,6 +62,10 @@ jobs:
       # ranks are launched from an MPI-initialised parent (see
       # smudgy/tests/system/_mpi_launch.py). No effect on MS-MPI.
       FI_PROVIDER: tcp
+      # MPICH >= 5 from PyPI defaults to the UCX netmod. On runners with an
+      # Azure RDMA adapter (mana_0), UCX fails to open it and MPI_Init aborts
+      # on every rank. Restrict UCX to shared memory + TCP. No effect on MS-MPI.
+      UCX_TLS: self,sm,tcp
       PYTHONUNBUFFERED: "1"
 
     steps:
