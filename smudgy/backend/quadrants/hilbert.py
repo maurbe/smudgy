@@ -72,17 +72,17 @@ def _key_kernel(dim: int, bits: int):
                 if x[dim - 1] & qd.u32(1 << e):
                     t ^= qd.u32((1 << e) - 1)
             # interleave (x ^ t) MSB-first into the key's two 32-bit halves
-            h = qd.u32(0)
-            l = qd.u32(0)  # noqa: E741
+            key_hi = qd.u32(0)
+            key_lo = qd.u32(0)
             for b in qd.static(range(bits)):
                 for a in qd.static(range(dim)):
                     bit = ((x[a] ^ t) >> qd.u32(b)) & qd.u32(1)
                     if qd.static(b * dim + dim - 1 - a < 32):
-                        l |= bit << qd.u32(b * dim + dim - 1 - a)
+                        key_lo |= bit << qd.u32(b * dim + dim - 1 - a)
                     else:
-                        h |= bit << qd.u32(b * dim + dim - 1 - a - 32)
-            hi[i] = h
-            lo[i] = l
+                        key_hi |= bit << qd.u32(b * dim + dim - 1 - a - 32)
+            hi[i] = key_hi
+            lo[i] = key_lo
 
     _KEY_KERNELS[key] = kernel
     return kernel

@@ -110,7 +110,7 @@ class PointCloud:
         self.rank = self.comm.Get_rank()
         self.size = self.comm.Get_size()
         if verbose and self.rank == 0:
-            print(f'[smudgy] Using {self.size} MPI rank{"s" if self.size > 1 else ""}')
+            print(f"[smudgy] Using {self.size} MPI rank{'s' if self.size > 1 else ''}")
 
         self.set_backend(backend, **kwargs)
 
