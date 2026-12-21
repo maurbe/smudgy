@@ -9,6 +9,13 @@ from smudgy.backend.numpy.tensor_utils import project_2d as project_2d_numpy
 from smudgy.backend.quadrants.tensor_utils import project_2d as project_2d_qd
 
 PLANES = [(0, 1), (0, 2), (1, 2)]
+# tilted planes, given as orthonormal basis vectors (rows)
+_s2, _s3, _s6 = np.sqrt(2.0), np.sqrt(3.0), np.sqrt(6.0)
+TILTED = [
+    np.array([[1 / _s2, 1 / _s2, 0.0], [0.0, 0.0, 1.0]]),
+    np.array([[1 / _s2, -1 / _s2, 0.0], [1 / _s6, 1 / _s6, -2 / _s6]]),
+    np.array([[0.6, 0.0, 0.8], [-0.64, 0.6, 0.48]]),
+]
 
 
 def _generate_dataset(dim: int):
@@ -97,7 +104,24 @@ def test_backend_consistency_near_degenerate(plane, gap, scale):
     _assert_projections_agree(_random_tensors(5000, gap, scale), plane)
 
 
+@pytest.mark.parametrize("basis", range(len(TILTED)))
+@pytest.mark.parametrize("gap", [1e-1, 0.0])
+def test_backend_consistency_tilted(basis, gap):
+    """Basis vectors instead of axis indices: both backends agree."""
+    _assert_projections_agree(_random_tensors(5000, gap, 1e-2), TILTED[basis])
+
+
 @pytest.mark.parametrize("plane", PLANES)
+def test_axis_basis_vectors_match_indices(plane):
+    """Coordinate unit vectors as the basis give the axis-index result, bit for bit."""
+    H = _random_tensors(500, 0.5, 1.0)
+    basis = np.eye(3)[list(plane)]
+    for project in (project_2d_numpy, project_2d_qd):
+        for a, b in zip(project(H, plane), project(H, basis)):
+            np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.parametrize("plane", PLANES + TILTED, ids=lambda p: str(np.round(p, 2)))
 def test_projection_is_shadow(plane):
     """H_2 = (P H H^T P^T)^(1/2): the ellipsoid's outline along the line of sight.
 
@@ -106,8 +130,10 @@ def test_projection_is_shadow(plane):
     """
     H = _random_tensors(200, gap=1.0, scale=1.0, seed=3).astype(np.float64)
     H = np.einsum("nij,njk->nik", H, H)  # squared: axis ratios up to ~10
-    p = list(plane)
-    expected = np.stack([sqrtm((h @ h.T)[np.ix_(p, p)]).real for h in H])
+    P = np.asarray(plane, dtype=np.float64)
+    if P.ndim == 1:
+        P = np.eye(3)[P.astype(int)]
+    expected = np.stack([sqrtm(P @ h @ h.T @ P.T).real for h in H])
     tol = np.broadcast_to(
         1e-5 * np.linalg.eigvalsh(expected)[:, -1, None, None], expected.shape
     )  # measured 4e-7

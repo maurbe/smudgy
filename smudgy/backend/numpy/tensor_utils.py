@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from .._common import BASIS_VECTORS
+from .._common import plane_basis
 
 
 def _fix_eigvec_sign(eigvecs: np.ndarray) -> np.ndarray:
@@ -14,8 +14,8 @@ def _fix_eigvec_sign(eigvecs: np.ndarray) -> np.ndarray:
     return eigvecs * sign
 
 
-def project_2d(h_tensor: np.ndarray, plane: tuple[int, int] = (0, 1)):
-    """Shadow of 3D smoothing tensors on a coordinate plane.
+def project_2d(h_tensor: np.ndarray, plane=(0, 1)):
+    """Shadow of 3D smoothing tensors on a plane.
 
     ``H_2 = (P H H^T P^T)^(1/2)``, with ``P`` the (2, 3) matrix of the plane's
     basis vectors: the outline of the smoothing ellipsoid seen along the line
@@ -25,8 +25,9 @@ def project_2d(h_tensor: np.ndarray, plane: tuple[int, int] = (0, 1)):
     ----------
     h_tensor : np.ndarray
         Smoothing tensors, shape (N, 3, 3).
-    plane : tuple of int, default (0, 1)
-        Axes spanning the projection plane.
+    plane : tuple of int or array_like, default (0, 1)
+        Axes spanning the projection plane, or its orthonormal basis
+        vectors as rows, shape (2, 3).
 
     Returns
     -------
@@ -38,7 +39,7 @@ def project_2d(h_tensor: np.ndarray, plane: tuple[int, int] = (0, 1)):
     eigvecs : np.ndarray
         Eigenvectors of the projected tensors, shape (N, 2, 2).
     """
-    P = BASIS_VECTORS[list(plane)].astype(np.float64)  # (2, 3)
+    P = plane_basis(plane)  # (2, 3)
     PH = P @ np.asarray(h_tensor, dtype=np.float64)  # (N, 2, 3)
     # Shadow of the ellipsoid: Sigma_2 = P H H^T P^T, H_2 = Sigma_2^(1/2)
     sigma_2d = PH @ np.swapaxes(PH, -1, -2)

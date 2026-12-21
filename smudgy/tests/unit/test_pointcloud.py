@@ -641,18 +641,68 @@ class TestDeposit:
                 plane_projection=[0, 1],
             )
 
-    # def test_deposit_plane_projection_basis_not_supported(self, rng):
-    #    n = 40
-    #    pc = self._setup_ready_pc(rng, n=n, dim=3)
-    #    pc.add_fields("scalar_field", rng.uniform(size=n))
-    #    with pytest.raises(ValueError):
-    #        pc.deposit(
-    #            "scalar_field",
-    #            averaged=False,
-    #            gridnums=10,
-    #            adaptive=True,
-    #            plane_projection_basis=[[1, 0, 0], [0, 1, 0]],
-    #        )
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            # separable kernels are not rotation-invariant
+            dict(structure="separable", kernel_name="tsc"),
+            # not orthonormal
+            dict(plane_projection=[[1.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+            dict(plane_projection=[[0.6, 0.8, 0.0], [0.8, 0.6, 0.0]]),
+            # tilted plane without / with a wrong extent
+            dict(extent=None),
+            dict(extent=[[0.0, 1.0]] * 4),
+            dict(extent=[[0.0, 1.0], [1.0, 0.0]]),
+            dict(plane_center=[0.5, 0.5]),
+            # plane_center only with a tilted plane
+            dict(plane_projection=[0, 1], extent=None, plane_center=[0.5, 0.5, 0.5]),
+            # neither axis indices nor (2, 3) vectors
+            dict(plane_projection=[0.0, 1.0]),
+            dict(plane_projection=[[1.0, 0.0], [0.0, 1.0]]),
+            dict(plane_projection=[0, 0]),
+            dict(plane_projection=[0, 3]),
+        ],
+    )
+    def test_deposit_tilted_plane_rejects(self, rng, kwargs):
+        n = 200
+        pc = self._setup_ready_pc(rng, n=n, dim=3, structure="covariant")
+        pc.compute_smoothing(structure="isotropic")
+        pc.add_fields("scalar_field", rng.uniform(size=n))
+        call = dict(
+            averaged=False,
+            gridnums=10,
+            plane_projection=[[0.6, 0.8, 0.0], [0.0, 0.0, 1.0]],
+            extent=[[-0.5, 0.5], [-0.5, 0.5]],
+            structure="covariant",
+        )
+        call.update(kwargs)
+        with pytest.raises(ValueError):
+            pc.deposit("scalar_field", **call)
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            dict(structure="covariant"),
+            dict(structure="isotropic"),
+            dict(adaptive=False, kernel_name="cic", structure=None),
+            dict(structure="covariant", extent=[[-0.5, 0.5], [-0.4, 0.4], [-0.1, 0.1]]),
+        ],
+    )
+    def test_deposit_tilted_plane_output_shape(self, rng, kwargs):
+        n = 200
+        pc = self._setup_ready_pc(rng, n=n, dim=3, structure="covariant")
+        pc.compute_smoothing(structure="isotropic")
+        pc.add_fields("scalar_field", rng.uniform(size=n))
+        call = dict(
+            averaged=False,
+            gridnums=[12, 10],
+            plane_projection=[[0.6, 0.8, 0.0], [0.0, 0.0, 1.0]],
+            extent=[[-0.5, 0.5], [-0.5, 0.5]],
+        )
+        call.update(kwargs)
+        grid = pc.deposit("scalar_field", **call)
+        assert grid.shape == (1, 12, 10)
+        assert np.all(np.isfinite(grid))
 
     def test_deposit_averaged_length_mismatch_raises(self, rng):
         n = 200

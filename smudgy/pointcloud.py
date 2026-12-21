@@ -38,6 +38,57 @@ from .smooth import SmoothingInfo
 Structure = Literal["separable", "isotropic", "covariant"]
 InterpolationMode = Literal["field", "gradient", "divergence", "curl"]
 
+# |P P^T - I| allowed for the basis vectors of a tilted projection plane
+# (float32-normalised input passes, a visibly non-unit vector does not)
+_ORTHONORMAL_TOL = 1e-5
+
+
+def _resolve_plane_projection(
+    plane_projection: Any, dim: int
+) -> tuple[list[int] | None, npt.NDArray[np.float64] | None]:
+    """Parse ``plane_projection`` of :meth:`PointCloud.deposit`.
+
+    Returns ``(axes, None)`` for two coordinate axes, ``(None, basis)`` for a
+    tilted plane (orthonormal rows, shape (2, 3)) and ``(None, None)`` for no
+    projection. A basis of coordinate unit vectors is returned as axes, so it
+    takes the same (periodic) path as the axis indices.
+    """
+    if plane_projection is None:
+        return None, None
+    if dim != 3:
+        raise ValueError(
+            f"Plane projection requires 3D positions, but positions are {dim}d"
+        )
+    arr = np.asarray(plane_projection)
+    if arr.shape == (2,) and np.issubdtype(arr.dtype, np.integer):
+        if arr[0] == arr[1] or np.any((arr < 0) | (arr > 2)):
+            raise ValueError(
+                "'plane_projection' must be two distinct axis indices in "
+                f"[0, 2], got {arr.tolist()}"
+            )
+        return [int(a) for a in arr], None
+    if (
+        arr.shape == (2, 3)
+        and np.issubdtype(arr.dtype, np.number)
+        and not np.issubdtype(arr.dtype, np.bool_)
+    ):
+        basis = arr.astype(np.float64)
+        if not np.all(np.isfinite(basis)):
+            raise ValueError("'plane_projection' basis vectors must be finite")
+        if np.abs(basis @ basis.T - np.eye(2)).max() > _ORTHONORMAL_TOL:
+            raise ValueError(
+                "'plane_projection' basis vectors must be orthonormal (unit "
+                f"length, perpendicular), got {basis.tolist()}"
+            )
+        is_axis = (np.count_nonzero(basis, axis=1) == 1) & (basis.max(axis=1) == 1.0)
+        if np.all(is_axis):
+            return [int(np.argmax(row)) for row in basis], None
+        return None, basis
+    raise ValueError(
+        "'plane_projection' must be two distinct axis indices in [0, 2] or "
+        f"two orthonormal basis vectors of shape (2, 3), got {arr.tolist()}"
+    )
+
 
 def _input_error(positions, weights, boxsize) -> str | None:
     """Why the constructor inputs are invalid, or None if they are valid."""
@@ -1252,12 +1303,70 @@ class PointCloud:
                 f"'{kernel_name}' kernel"
             )
 
+    def _tilted_plane_positions(
+        self,
+        basis: npt.NDArray[np.float64],
+        extent: Any,
+        center: Sequence[float] | None,
+    ) -> tuple[Any, npt.NDArray[np.float32], npt.NDArray[np.float32]]:
+        """Select this rank's particles in the window of a tilted projection plane.
+
+        Returns ``(idx, uv, d_lens)``: the selected particles (by centre), their
+        in-plane coordinates relative to the window's lower corner and the
+        window size. In a periodic box the positions are first wrapped to
+        their image nearest to `center`.
+        """
+        if extent is None:
+            raise ValueError(
+                "a tilted 'plane_projection' needs 'extent': [[u_min, u_max], "
+                "[v_min, v_max]] in the plane, optionally a third row "
+                "[w_min, w_max] along the line of sight, relative to "
+                "'plane_center'"
+            )
+        ext = np.asarray(extent, dtype=np.float64)
+        if ext.shape not in ((2, 2), (3, 2)):
+            raise ValueError(
+                "'extent' of a tilted 'plane_projection' must have shape (2, 2) "
+                f"or (3, 2), got {ext.shape}"
+            )
+        if not np.all(np.isfinite(ext)) or np.any(ext[:, 1] <= ext[:, 0]):
+            raise ValueError(
+                f"'extent' needs finite max > min on every axis, got {ext.tolist()}"
+            )
+        if center is None:
+            center = (
+                0.5 * np.asarray(self.boxsize, dtype=np.float64)
+                if self.boxsize is not None
+                else np.zeros(3)
+            )
+        else:
+            center = np.asarray(center, dtype=np.float64)
+            if center.shape != (3,) or not np.all(np.isfinite(center)):
+                raise ValueError(
+                    f"'plane_center' must be 3 finite numbers, got {center.tolist()}"
+                )
+
+        rel = self.decomposition.local_positions.astype(np.float64) - center
+        if self.periodic:  # image nearest to the centre
+            box = np.asarray(self.boxsize, dtype=np.float64)
+            rel = (rel + 0.5 * box) % box - 0.5 * box
+        rows = np.vstack([basis, np.cross(basis[0], basis[1])])[: ext.shape[0]]
+        uvw = rel @ rows.T  # (n, 2 or 3)
+
+        mask = np.ones(uvw.shape[0], dtype=bool)
+        for d in range(ext.shape[0]):
+            mask &= (uvw[:, d] >= ext[d, 0]) & (uvw[:, d] <= ext[d, 1])
+        idx = slice(None) if mask.all() else np.flatnonzero(mask)
+        uv = (uvw[idx, :2] - ext[:2, 0]).astype(np.float32)
+        d_lens = (ext[:2, 1] - ext[:2, 0]).astype(np.float32)
+        return idx, uv, d_lens
+
     def _prepare_deposition_smoothing(
         self,
         structure: Structure,
         idx: npt.NDArray[np.integer],
         dim: int,
-        plane_projection: list[int] | None = None,
+        plane: list[int] | npt.NDArray[np.float64] | None = None,
     ) -> tuple[
         npt.NDArray[np.float32] | None,
         npt.NDArray[np.float32] | None,
@@ -1279,12 +1388,12 @@ class PointCloud:
             return self.smoothing.smoothing_lengths[idx], None, None
 
         if structure == "covariant":
-            if plane_projection is not None:
+            if plane is not None:
                 _, vals, vecs = execution._dispatch(
                     "project_2d",
                     backend=self.backend,
                     h_tensor=self.smoothing.smoothing_tensors[idx],
-                    plane=plane_projection,
+                    plane=plane,
                 )
             else:
                 vals = self.smoothing.smoothing_tensors_eigvals[idx]
@@ -1543,13 +1652,14 @@ class PointCloud:
         adaptive: bool = True,
         kernel_name: str | None = None,
         structure: Structure | None = None,
-        plane_projection: list[int] | None = None,
+        plane_projection: Sequence[int] | npt.ArrayLike | None = None,
         integration_method: str = "midpoint",
         eta_crit: float = 4.0,
         return_weights: bool = False,
         gather_to_root: bool = True,
         root: int = 0,
         brick: bool | None = None,
+        plane_center: Sequence[float] | None = None,
     ) -> (
         npt.NDArray[np.floating]
         | tuple[npt.NDArray[np.floating], npt.NDArray[np.floating]]
@@ -1593,7 +1703,9 @@ class PointCloud:
             this extent with `gridnums` cells, is non-periodic (whether or
             not `boxsize` was set), and only particles inside are deposited.
             If None, uses ``[0, boxsize]`` with the cloud's periodicity;
-            then `boxsize` must be set.
+            then `boxsize` must be set. For a tilted `plane_projection`,
+            `extent` is required and given in the plane's coordinates (see
+            there).
         adaptive : bool, default True
             If True, use the instance's smoothing data (see
             :meth:`compute_smoothing`) with the selected structure and
@@ -1607,9 +1719,19 @@ class PointCloud:
             and ``covariant``.
         structure : Structure, optional
             Adaptive smoothing structure. Required only when ``adaptive=True``.
-        plane_projection : List[int], optional
-            Indices of the two axes spanning the projection plane for 3D to
-            2D deposition, e.g. ``[0, 1]`` for the x-y plane. The result is
+        plane_projection : List[int] or array_like, optional
+            The projection plane for 3D to 2D deposition: the indices of two
+            coordinate axes, e.g. ``[0, 1]`` for the x-y plane, or two
+            orthonormal basis vectors ``[e1, e2]`` (shape (2, 3)) for a
+            tilted plane, with the line of sight along ``e1 x e2``. A tilted
+            plane needs `extent` as ``[[u_min, u_max], [v_min, v_max]]``,
+            the grid in the plane coordinates ``u = (x - c) . e1`` and
+            ``v = (x - c) . e2`` about ``c = plane_center``, optionally with a
+            third row ``[w_min, w_max]`` along the line of sight (a slab);
+            its grid is never periodic, and in a periodic box every particle
+            enters once, at its image nearest to `plane_center`. Separable
+            kernels are not rotation-invariant and only project onto
+            coordinate planes. The result is
             the column density: each particle deposits its 3D kernel
             integrated along the remaining axis (for covariant smoothing,
             the shadow of its ellipsoid with the projected radial profile),
@@ -1639,6 +1761,10 @@ class PointCloud:
             when every rank needs the grid.
         root : int, default 0
             Destination rank when ``gather_to_root=True``; unused otherwise.
+        plane_center : Sequence[float], optional
+            Origin ``c`` of the coordinates of a tilted `plane_projection`,
+            shape (3,). Default: the box centre ``boxsize / 2``, or the
+            origin without `boxsize`. Only used with a tilted plane.
         brick : bool or None, default None
             Only with several MPI ranks; a single rank always deposits onto
             the full grid and sums nothing. True: every rank deposits onto the
@@ -1683,8 +1809,27 @@ class PointCloud:
             fields, fields_sizes = self._resolve_fields(fields, dtype=np.float32)
         averaged = self._resolve_averaged(averaged, fields_sizes)
 
-        # construct the mask of particles falling into extent
-        if extent is None:
+        # axes: coordinate plane; basis: tilted plane (non-periodic)
+        axes, basis = _resolve_plane_projection(plane_projection, self.dim)
+        plane = axes if basis is None else basis
+        if plane_center is not None and basis is None:
+            raise ValueError(
+                "'plane_center' is only used with a tilted 'plane_projection' "
+                "(basis vectors)"
+            )
+        if basis is not None and adaptive and structure_temp == "separable":
+            raise ValueError(
+                "separable kernels are not rotation-invariant: a tilted "
+                "'plane_projection' needs the 'isotropic' or 'covariant' "
+                "structure (or adaptive=False)"
+            )
+
+        if basis is not None:
+            idx_local, pos_temp, d_lens = self._tilted_plane_positions(
+                basis, extent, plane_center
+            )
+            periodic = False
+        elif extent is None:
             if self.boxsize is None:
                 raise ValueError("Either 'boxsize' must be set or 'extent' provided")
 
@@ -1711,49 +1856,33 @@ class PointCloud:
                 )
             domain_min, domain_max, periodic = ext[:, 0], ext[:, 1], False
 
-        d_lens = domain_max - domain_min
+        if basis is None:
+            d_lens = domain_max - domain_min
 
-        # idx_local selects this rank's particles inside the extent. Without
-        # an extent every (wrapped) particle is inside, and slice(None) keeps
-        # all gathers below views instead of copies.
-        local_positions = self.decomposition.local_positions
-        if extent is None:
-            idx_local = slice(None)
-        else:
-            # column-wise: np.all(..., axis=1) over a length-D axis is
-            # pathologically slow in numpy
-            mask = np.ones(local_positions.shape[0], dtype=bool)
-            for d in range(self.dim):
-                col = local_positions[:, d]
-                mask &= (col >= domain_min[d]) & (col <= domain_max[d])
-            idx_local = slice(None) if mask.all() else np.flatnonzero(mask)
-        pos_temp = local_positions[idx_local]
-        if np.any(domain_min != 0):
-            pos_temp = pos_temp - domain_min
+            # idx_local selects this rank's particles inside the extent.
+            # Without an extent every (wrapped) particle is inside, and
+            # slice(None) keeps all gathers below views instead of copies.
+            local_positions = self.decomposition.local_positions
+            if extent is None:
+                idx_local = slice(None)
+            else:
+                # column-wise: np.all(..., axis=1) over a length-D axis is
+                # pathologically slow in numpy
+                mask = np.ones(local_positions.shape[0], dtype=bool)
+                for d in range(self.dim):
+                    col = local_positions[:, d]
+                    mask &= (col >= domain_min[d]) & (col <= domain_max[d])
+                idx_local = slice(None) if mask.all() else np.flatnonzero(mask)
+            pos_temp = local_positions[idx_local]
+            if np.any(domain_min != 0):
+                pos_temp = pos_temp - domain_min
         weights_temp = self.decomposition.local_weights[idx_local]
         fields_temp = fields[idx_local]
 
-        # if plane_projection is set, collect relevant axes
-        if plane_projection is not None:
-            if self.dim != 3:
-                raise ValueError(
-                    f"Plane projection requires 3D positions, but positions are {self.dim}d"
-                )
-            plane_projection = np.asarray(plane_projection)
-            if (
-                plane_projection.shape != (2,)
-                or not np.issubdtype(plane_projection.dtype, np.integer)
-                or plane_projection[0] == plane_projection[1]
-                or np.any((plane_projection < 0) | (plane_projection > 2))
-            ):
-                raise ValueError(
-                    "'plane_projection' must be two distinct axis indices in "
-                    f"[0, 2], got {plane_projection.tolist()}"
-                )
-            plane_projection = [int(a) for a in plane_projection]
-
-            pos_temp = np.take(pos_temp, plane_projection, axis=1)
-            d_lens = np.take(d_lens, plane_projection).astype(np.float32)
+        if axes is not None:
+            # coordinate plane: keep the two axes
+            pos_temp = np.take(pos_temp, axes, axis=1)
+            d_lens = np.take(d_lens, axes).astype(np.float32)
 
         # resolve deposition dimension and gridnums
         dep_dim = pos_temp.shape[1]
@@ -1765,7 +1894,7 @@ class PointCloud:
                 structure_temp,
                 idx_local,
                 dep_dim,
-                plane_projection,
+                plane,
             )
 
         deposit_kwargs = {
@@ -1781,7 +1910,7 @@ class PointCloud:
             "integration_method": integration_method,
             "eta_crit": eta_crit,
         }
-        if plane_projection is not None and structure_temp in (
+        if plane is not None and structure_temp in (
             "isotropic",
             "covariant",
         ):

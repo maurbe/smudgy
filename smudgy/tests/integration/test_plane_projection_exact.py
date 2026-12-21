@@ -8,7 +8,9 @@ sight gives, in the plane,
     F(rho) = 2 int_0^sqrt(R^2 - rho^2) w(sqrt(rho^2 + s^2)) ds   (projected profile)
 
 `_reference` evaluates this in float64, independently of smudgy's deposition
-code, and integrates it over each pixel. Isotropic and covariant plane
+code, and integrates it over each pixel. Tilted planes (orthonormal basis
+vectors, rows of P) use the same reference in the plane coordinates
+u = P (x - c), on a non-periodic window. Isotropic and covariant plane
 projection deposit exactly this kernel (H_2 from `project_2d`, F from the
 projected kernel table); separable and fixed-grid kernels project exactly as
 they are.
@@ -117,7 +119,17 @@ def _gauss_rule(n_sub=8):
     return [(x[a], x[b], wq[a] * wq[b]) for a in range(n_sub) for b in range(n_sub)]
 
 
-def _reference(kernel_name, structure, plane, gridnums, rule=None, periodic=True, **kw):
+def _reference(
+    kernel_name,
+    structure,
+    plane,
+    gridnums,
+    rule=None,
+    periodic=True,
+    window=None,
+    center=None,
+    **kw,
+):
     """Exact projected image, each particle's pixel integrals normalised to its weight.
 
     Pixel integrals use `rule` (cell offsets and weights, as the deposition's
@@ -125,22 +137,34 @@ def _reference(kernel_name, structure, plane, gridnums, rule=None, periodic=True
     integrals). deposit() renormalises every particle to its weight over the
     grid as well, so the comparison tests the shape, not the kernel's
     truncated normalisation. periodic=False: grid [0, 1]^2 without wrapping.
+    `plane` is two axes or a (2, 3) basis; a basis needs `window` (the 2D
+    extent in u = P (x - center)) and is never periodic.
     """
     pos, weights, h, H = _particles(kernel_name, **kw)
     rho, F = _projected_profile(kernel_name)
     rule = _gauss_rule() if rule is None else rule
+    P = np.asarray(plane, dtype=np.float64)
+    if P.ndim == 1:  # axis indices
+        P = np.eye(3)[list(plane)]
+        lower, lengths = np.zeros(2), np.ones(2)
+        y = pos @ P.T
+    else:
+        lower = np.array([window[0][0], window[1][0]])
+        lengths = np.array([window[0][1], window[1][1]]) - lower
+        y = (pos - center) @ P.T - lower
+        periodic = False
     image = np.zeros(gridnums)
     for i in range(N):
-        y0 = pos[i, list(plane)]
+        y0 = y[i]
         if structure == "covariant":
-            H2 = sqrtm((H[i] @ H[i].T)[np.ix_(plane, plane)]).real
+            H2 = sqrtm(P @ H[i] @ H[i].T @ P.T).real
         else:
             H2 = h[i] * np.eye(2)
         Hi = np.linalg.inv(H2)
         cell = np.zeros(gridnums)
         for ox, oy, w in rule:
-            dx = (np.arange(gridnums[0]) + ox) / gridnums[0] - y0[0]
-            dy = (np.arange(gridnums[1]) + oy) / gridnums[1] - y0[1]
+            dx = (np.arange(gridnums[0]) + ox) * lengths[0] / gridnums[0] - y0[0]
+            dy = (np.arange(gridnums[1]) + oy) * lengths[1] / gridnums[1] - y0[1]
             if periodic:  # minimum image
                 dx, dy = (dx + 0.5) % 1.0 - 0.5, (dy + 0.5) % 1.0 - 0.5
             DX, DY = dx[:, None], dy[None, :]
@@ -338,3 +362,203 @@ def test_projection_conserves_mass(kernel_name, structure, eta_crit):
         eta_crit=eta_crit,
     )
     np.testing.assert_allclose(image.sum(), weights.sum(), rtol=1e-5)
+
+
+# ---------------------------------------------------------------------------
+# Tilted planes (basis vectors)
+# ---------------------------------------------------------------------------
+_S2, _S6 = np.sqrt(2.0), np.sqrt(6.0)
+TILTED = {
+    "diag_xy": np.array([[1 / _S2, 1 / _S2, 0.0], [0.0, 0.0, 1.0]]),
+    "body_diag": np.array([[1 / _S2, -1 / _S2, 0.0], [1 / _S6, 1 / _S6, -2 / _S6]]),
+    "generic": np.array([[0.6, 0.0, 0.8], [-0.64, 0.6, 0.48]]),
+}
+CENTER = np.array([0.5, 0.5, 0.5])
+# every particle (|x - c| <= sqrt(3)/2) and its kernel (R_MAX) inside
+WINDOW = [[-1.1, 1.1], [-1.05, 1.05]]
+# pixels ~1/130 (window 2.2): simpson error 1.8e-3 at (192, 184), falling
+# with the 4th power of the pixel size (wendland_c6 covariant, body_diag)
+GRID_TILTED = (288, 276)
+
+
+def _tilted_deposit(pc, basis, **kw):
+    return pc.deposit(
+        None,
+        averaged=False,
+        plane_projection=basis,
+        extent=WINDOW,
+        plane_center=CENTER,
+        **kw,
+    )
+
+
+@pytest.mark.parametrize("plane", list(TILTED))
+@pytest.mark.parametrize("structure", ["isotropic", "covariant"])
+@pytest.mark.parametrize("kernel_name", ["cubic_spline", "gaussian", "wendland_c6"])
+def test_tilted_projection_matches_reference(kernel_name, structure, plane):
+    """Tilted plane: deposit == exact column density along e1 x e2."""
+    image = _tilted_deposit(
+        _cloud(kernel_name, structure),
+        TILTED[plane],
+        gridnums=GRID_TILTED,
+        kernel_name=kernel_name,
+        structure=structure,
+        integration_method="simpson",
+        eta_crit=0.0,
+    )
+    ref = _reference(
+        kernel_name,
+        structure,
+        TILTED[plane],
+        GRID_TILTED,
+        window=WINDOW,
+        center=CENTER,
+    )
+    assert _rel_err(image, ref) < TOL_REFERENCE_DEFAULT  # measured <= 3.7e-4
+
+
+@pytest.mark.parametrize("structure", ["isotropic", "covariant"])
+@pytest.mark.parametrize("kernel_name", ["cubic_spline", "wendland_c2"])
+def test_tilted_projection_same_rule(kernel_name, structure):
+    """Same cell rule on both sides: only the shadow tensor and the table remain."""
+    image = _tilted_deposit(
+        _cloud(kernel_name, structure),
+        TILTED["generic"],
+        gridnums=GRID_TILTED,
+        kernel_name=kernel_name,
+        structure=structure,
+        integration_method="midpoint",
+        eta_crit=0.0,
+    )
+    ref = _reference(
+        kernel_name,
+        structure,
+        TILTED["generic"],
+        GRID_TILTED,
+        rule=QUADRATURE_POINTS_2D["midpoint"],
+        window=WINDOW,
+        center=CENTER,
+    )
+    assert _rel_err(image, ref) < TOL_SAME_RULE_DEFAULT  # measured <= 3e-6
+
+
+def _rotation(basis):
+    """Rotation R with rows e1, e2, e1 x e2."""
+    return np.vstack([basis, np.cross(basis[0], basis[1])])
+
+
+@pytest.mark.parametrize("plane", list(TILTED))
+@pytest.mark.parametrize(
+    "structure,kernel_name",
+    [
+        ("isotropic", "cubic_spline"),
+        ("covariant", "wendland_c2"),
+        (None, "cic"),
+        (None, "tsc"),
+    ],
+)
+def test_tilted_equals_rotated_cloud(structure, kernel_name, plane):
+    """Tilted plane of a cloud == coordinate plane of the rotated cloud.
+
+    Whole pipeline (neighbours, smoothing tensors, projection, deposit); no
+    box on either side, so only float32 rounding of the rotated positions
+    differs. Quadrature path only (eta_crit=0): the sample table bins point
+    samples, so a rounding-level shift can move a sample across a pixel edge
+    (3e-4 of the peak measured for diag_xy, see TODO F1).
+    """
+    rng = np.random.default_rng(5)
+    n = 3000
+    pos = np.concatenate(
+        [
+            rng.uniform(0, 1, (n // 2, 3)),
+            CENTER + 0.08 * rng.standard_normal((n - n // 2, 3)) * [1.0, 0.3, 0.1],
+        ]
+    )
+    R = _rotation(TILTED[plane])
+    pos_rot = (pos - CENTER) @ R.T
+    weights = rng.uniform(0.5, 1.5, n)
+
+    kw = dict(averaged=False, gridnums=(64, 56), kernel_name=kernel_name)
+    if structure is None:
+        kw["adaptive"] = False
+    else:
+        kw.update(structure=structure, eta_crit=0.0)
+    images = []
+    for positions, plane_kw in (
+        (pos, dict(plane_projection=TILTED[plane], extent=WINDOW, plane_center=CENTER)),
+        (pos_rot, dict(plane_projection=[0, 1], extent=WINDOW + [[-2.0, 2.0]])),
+    ):
+        pc = PointCloud(positions, weights=weights, verbose=False)
+        if structure is not None:
+            pc.global_setup(
+                structure=structure, kernel_name=kernel_name, num_neighbors=32
+            )
+            pc.find_neighbors()
+            pc.compute_smoothing()
+        images.append(pc.deposit(None, **plane_kw, **kw))
+    assert _rel_err(images[0], images[1]) < 1e-5  # measured <= 3.1e-6
+
+
+@pytest.mark.parametrize("structure", ["isotropic", "covariant"])
+def test_axis_basis_equals_axis_indices(structure):
+    """Coordinate unit vectors as the basis take the axis-index path (periodic too)."""
+    pc = _cloud("cubic_spline", structure)
+    kw = dict(
+        averaged=False, gridnums=(48, 40), structure=structure, kernel_name="cubic_spline"
+    )
+    by_index = pc.deposit(None, plane_projection=[2, 0], **kw)
+    by_basis = pc.deposit(
+        None, plane_projection=[[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]], **kw
+    )
+    np.testing.assert_array_equal(by_index, by_basis)
+
+
+@pytest.mark.parametrize("eta_crit", [0.0, 30.0])
+@pytest.mark.parametrize("structure", ["isotropic", "covariant"])
+def test_tilted_projection_conserves_mass(structure, eta_crit):
+    """Quadrature and sample-table paths keep every weight on a tilted plane."""
+    _, weights, _, _ = _particles("cubic_spline")
+    image = _tilted_deposit(
+        _cloud("cubic_spline", structure),
+        TILTED["body_diag"],
+        gridnums=(64, 72),
+        kernel_name="cubic_spline",
+        structure=structure,
+        eta_crit=eta_crit,
+    )
+    np.testing.assert_allclose(image.sum(), weights.sum(), rtol=1e-5)
+
+
+def test_tilted_slab_and_periodic_images():
+    """The slab row of `extent` selects by w; particles enter at their nearest image."""
+    pc = PointCloud(
+        np.array([[0.05, 0.5, 0.5], [0.95, 0.5, 0.5], [0.5, 0.5, 0.5]]),
+        weights=np.array([1.0, 2.0, 4.0]),
+        boxsize=1.0,
+        verbose=False,
+    )
+    pc.set_smoothing("isotropic", smoothing_lengths=np.full(3, 0.01))
+    # line of sight along z; plane spanned by (x+y)/sqrt2 and (x-y)/sqrt2
+    basis = np.array([[1 / _S2, 1 / _S2, 0.0], [1 / _S2, -1 / _S2, 0.0]])
+    kw = dict(
+        averaged=False,
+        gridnums=40,
+        plane_projection=basis,
+        structure="isotropic",
+        kernel_name="cubic_spline",
+    )
+    # centred on the periodic face x = 0: the particles at x = 0.05 and 0.95
+    # are 0.1 apart, both inside a +-0.2 window; the central one is not
+    image = pc.deposit(
+        None, extent=[[-0.2, 0.2], [-0.2, 0.2]], plane_center=[0.0, 0.5, 0.5], **kw
+    )
+    np.testing.assert_allclose(image.sum(), 3.0, rtol=1e-5)
+    # slab |w| <= 0.1 about z = 0.5 keeps the central one; z = 0.8 drops it
+    for cz, mass in ((0.5, 4.0), (0.8, 0.0)):
+        image = pc.deposit(
+            None,
+            extent=[[-0.2, 0.2], [-0.2, 0.2], [-0.1, 0.1]],
+            plane_center=[0.5, 0.5, cz],
+            **kw,
+        )
+        np.testing.assert_allclose(image.sum(), mass, rtol=1e-5, atol=1e-6)
