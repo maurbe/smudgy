@@ -3,7 +3,9 @@
 MPI model: the constructor distributes the particles over the ranks of
 ``MPI.COMM_WORLD`` (Hilbert-curve domain decomposition). Every method is a
 collective call. Inputs given as full arrays (positions, field values, query
-positions) are read on rank 0 only; per-particle results are rank-local and
+positions) are read on rank 0 only, except on a cloud built with
+:meth:`PointCloud.from_local`, where every rank passes its own particles and
+field values. Per-particle results are rank-local and
 are collected with :meth:`PointCloud.get`, :meth:`PointCloud.gather_particles`
 or :meth:`PointCloud.gather_queries`.
 """
@@ -29,6 +31,7 @@ from .backend.numpy.tensor_utils import _fix_eigvec_sign
 from .backend.quadrants import init as quadrants_init
 from .decomposition import (
     QueryRouting,
+    hilbert_decompose,
     hilbert_partition_and_scatter,
     route_query_positions,
 )
@@ -37,6 +40,60 @@ from .smooth import SmoothingInfo
 
 Structure = Literal["separable", "isotropic", "covariant"]
 InterpolationMode = Literal["field", "gradient", "divergence", "curl"]
+
+# |P P^T - I| allowed for the basis vectors of a tilted projection plane
+# (float32-normalised input passes, a visibly non-unit vector does not)
+_ORTHONORMAL_TOL = 1e-5
+
+
+def _resolve_plane_projection(
+    plane_projection: Any, dim: int
+) -> tuple[list[int] | None, npt.NDArray[np.float64] | None]:
+    """Parse ``plane_projection`` of :meth:`PointCloud.deposit`.
+
+    Returns ``(axes, None)`` for two coordinate axes, ``(None, basis)`` for a
+    tilted plane (orthonormal rows, shape (2, 3)) and ``(None, None)`` for no
+    projection. A basis of coordinate unit vectors is returned as axes, so it
+    takes the same (periodic) path as the axis indices.
+    """
+    if plane_projection is None:
+        return None, None
+    if dim != 3:
+        raise ValueError(
+            f"Plane projection requires 3D positions, but positions are {dim}d"
+        )
+    arr = np.asarray(plane_projection)
+    if arr.shape == (2,) and np.issubdtype(arr.dtype, np.integer):
+        if arr[0] == arr[1] or np.any((arr < 0) | (arr > 2)):
+            raise ValueError(
+                "'plane_projection' must be two distinct axis indices in "
+                f"[0, 2], got {arr.tolist()}"
+            )
+        return [int(a) for a in arr], None
+    if (
+        arr.shape == (2, 3)
+        and np.issubdtype(arr.dtype, np.number)
+        and not np.issubdtype(arr.dtype, np.bool_)
+    ):
+        basis = arr.astype(np.float64)
+        if not np.all(np.isfinite(basis)):
+            raise ValueError("'plane_projection' basis vectors must be finite")
+        if np.abs(basis @ basis.T - np.eye(2)).max() > _ORTHONORMAL_TOL:
+            raise ValueError(
+                "'plane_projection' basis vectors must be orthonormal (unit "
+                f"length, perpendicular), got {basis.tolist()}"
+            )
+        is_axis = (np.count_nonzero(basis, axis=1) == 1) & (basis.max(axis=1) == 1.0)
+        if np.all(is_axis):
+            return [int(np.argmax(row)) for row in basis], None
+        return None, basis
+    raise ValueError(
+        "'plane_projection' must be two distinct axis indices in [0, 2] or "
+        f"two orthonormal basis vectors of shape (2, 3), got {arr.tolist()}"
+    )
+
+
+_NO_DOMAIN = "Without a 'boxsize', the cloud must have at least one particle."
 
 
 def _input_error(positions, weights, boxsize) -> str | None:
@@ -56,6 +113,13 @@ def _input_error(positions, weights, boxsize) -> str | None:
         if not np.all(box > 0):
             return f"'boxsize' must be positive, got {box.tolist()}"
     return None
+
+
+def _resolve_boxsize(boxsize, dim: int) -> npt.NDArray | None:
+    """Box size per axis, shape (dim,), or None without periodicity."""
+    if boxsize is None:
+        return None
+    return np.broadcast_to(np.asarray(boxsize), (dim,)).copy()
 
 
 class PointCloud:
@@ -105,14 +169,7 @@ class PointCloud:
             re-initialize an already running runtime, or any other
             ``qd.init`` keyword argument (e.g. ``cpu_max_num_threads``).
         """
-        self.verbose = verbose
-        self.comm = MPI.COMM_WORLD
-        self.rank = self.comm.Get_rank()
-        self.size = self.comm.Get_size()
-        if verbose and self.rank == 0:
-            print(f"[smudgy] Using {self.size} MPI rank{'s' if self.size > 1 else ''}")
-
-        self.set_backend(backend, **kwargs)
+        self._init_runtime(verbose, backend, **kwargs)
 
         # Inputs are validated on rank 0, the only rank reading them; the
         # verdict is broadcast so that every rank raises together.
@@ -120,75 +177,147 @@ class PointCloud:
         if self.rank == 0:
             positions = np.asarray(positions)
             error_msg = _input_error(positions, weights, boxsize)
+            if error_msg is None and boxsize is None and positions.shape[0] == 0:
+                error_msg = _NO_DOMAIN
         if self.size > 1:
             error_msg = execution._bcast(self.comm, error_msg)
         if error_msg is not None:
             raise ValueError(error_msg)
 
+        dim = domain = None
         if self.rank == 0:
-            dim = positions.shape[-1]
-            positions_full = positions.astype(np.float32)
-
-            weights_full = (
-                np.ones(positions_full.shape[0], dtype=np.float32)
-                if weights is None
-                else np.asarray(weights, dtype=np.float32)
+            weights = None if weights is None else np.asarray(weights)
+            dim = positions.shape[1]
+            boxsize = _resolve_boxsize(boxsize, dim)
+            domain = (
+                (positions.min(axis=0), positions.max(axis=0))
+                if boxsize is None
+                else (np.zeros(dim), boxsize)
             )
-
-            if boxsize is None:
-                periodic_resolved = False
-                boxsize_resolved = None
-            else:
-                periodic_resolved = True
-                boxsize_resolved = np.broadcast_to(np.asarray(boxsize), (dim,)).copy()
-
-                # Wrap into [0, boxsize) in float32: the input need not be
-                # wrapped, and values just below boxsize can round up to it
-                # in float32, which scipy's periodic cKDTree rejects. Both
-                # np.mod and the cast can land exactly on boxsize, hence the
-                # clip to the largest float32 below it.
-                boxsize_f32 = boxsize_resolved.astype(np.float32)
-                positions_full = np.mod(positions_full, boxsize_f32)
-                positions_full = np.minimum(
-                    positions_full, np.nextafter(boxsize_f32, np.float32(0))
-                ).astype(np.float32)
-
-            # domain of the Hilbert quantization: the box, or the bounding box
-            if periodic_resolved:
-                domain_min = np.zeros(dim, dtype=np.float32)
-                domain_max = boxsize_resolved.astype(np.float32)
-            else:
-                domain_min = positions_full.min(axis=0)
-                domain_max = positions_full.max(axis=0)
-        else:
-            dim = periodic_resolved = boxsize_resolved = None
-            positions_full = weights_full = None
-            domain_min = domain_max = None
-
+            # same bounds as those of the float32 positions: rounding is monotonic
+            domain = tuple(bound.astype(np.float32) for bound in domain)
         if self.size > 1:
-            (
-                dim,
-                periodic_resolved,
-                boxsize_resolved,
-                domain_min,
-                domain_max,
-            ) = execution._bcast(
-                self.comm,
-                (dim, periodic_resolved, boxsize_resolved, domain_min, domain_max),
-            )
-
-        self.dim = dim
-        self.periodic = periodic_resolved
-        self.boxsize = boxsize_resolved
+            dim, boxsize, domain = execution._bcast(self.comm, (dim, boxsize, domain))
 
         self.decomposition = hilbert_partition_and_scatter(
             self.comm,
-            positions_full,
-            weights_full,
+            positions,
+            weights,
+            domain_min=domain[0],
+            domain_max=domain[1],
+            periodic=boxsize is not None,
+        )
+        self._init_state(dim, boxsize)
+
+    @classmethod
+    def from_local(
+        cls,
+        positions: npt.NDArray[np.floating],
+        weights: npt.NDArray[np.floating] | None = None,
+        boxsize: float | Sequence[float] | None = None,
+        verbose: bool = True,
+        backend: str = "quadrants",
+        **kwargs,
+    ) -> "PointCloud":
+        """Build a point cloud from particles that are already spread over the ranks.
+
+        Collective call. Unlike the constructor, which reads all particles on
+        rank 0, every rank passes the particles it holds (e.g. its part of the
+        snapshot files), so no rank ever needs memory for the full cloud. The
+        particles are then redistributed as usual.
+
+        The original particle order (:meth:`get`, :meth:`gather_particles`) is
+        that of all ranks' inputs, concatenated in rank order.
+        :meth:`add_fields` takes every rank's own values, in the order of the
+        `positions` passed here.
+
+        Parameters
+        ----------
+        positions : npt.NDArray[np.floating]
+            Positions of this rank's particles, shape (N_input, D), in any
+            order and number. Ranks without particles pass shape (0, D).
+        weights : npt.NDArray[np.floating] | None
+            Weights of this rank's particles, shape (N_input,). If None, unit
+            weights are used.
+        boxsize : float or Sequence[float], optional
+            Periodic box size(s), identical on every rank. If None, no
+            periodicity is used.
+        verbose, backend, **kwargs
+            See :class:`PointCloud`.
+
+        Returns
+        -------
+        PointCloud
+            The point cloud, holding this rank's share of the particles.
+        """
+        self = cls.__new__(cls)
+        self._init_runtime(verbose, backend, **kwargs)
+
+        try:
+            positions = np.array(positions, dtype=np.float32, order="C")
+            if weights is not None:
+                weights = np.array(weights, dtype=np.float32, order="C")
+            error_msg = _input_error(positions, weights, boxsize)
+        except (TypeError, ValueError) as err:
+            error_msg = str(err)
+        self._raise_together(error_msg)
+
+        dim = positions.shape[1]
+        box = _resolve_boxsize(boxsize, dim)
+        signature = (dim, None if box is None else tuple(box.tolist()))
+        if len(set(self.comm.allgather(signature))) > 1:
+            raise ValueError(
+                "All ranks must pass positions of the same dimension and the "
+                f"same 'boxsize'; rank {self.rank} has {signature}"
+            )
+
+        if box is None:
+            domain_min = positions.min(axis=0, initial=np.inf)
+            domain_max = positions.max(axis=0, initial=-np.inf)
+            self.comm.Allreduce(MPI.IN_PLACE, domain_min, op=MPI.MIN)
+            self.comm.Allreduce(MPI.IN_PLACE, domain_max, op=MPI.MAX)
+            if np.any(domain_min > domain_max):
+                raise ValueError(_NO_DOMAIN)
+        else:
+            domain_min, domain_max = np.zeros(dim, np.float32), box.astype(np.float32)
+
+        if weights is None:
+            weights = np.ones(positions.shape[0], dtype=np.float32)
+        self.decomposition = hilbert_decompose(
+            self.comm,
+            positions,
+            weights,
             domain_min=domain_min,
             domain_max=domain_max,
-            periodic=self.periodic,
+            periodic=box is not None,
         )
+        self._init_state(dim, box, local_input=True)
+        return self
+
+    def _raise_together(self, error_msg: str | None) -> None:
+        """Raise a ValueError on every rank if any rank passes an error message."""
+        messages = [error_msg] if self.size == 1 else self.comm.allgather(error_msg)
+        for rank, message in enumerate(messages):
+            if message is not None:
+                where = f" (on rank {rank})" if self.size > 1 else ""
+                raise ValueError(message + where)
+
+    def _init_runtime(self, verbose, backend, **kwargs) -> None:
+        """Set up the communicator and the backend (first step of construction)."""
+        self.verbose = verbose
+        self.comm = MPI.COMM_WORLD
+        self.rank = self.comm.Get_rank()
+        self.size = self.comm.Get_size()
+        if verbose and self.rank == 0:
+            print(f"[smudgy] Using {self.size} MPI rank{'s' if self.size > 1 else ''}")
+        self.set_backend(backend, **kwargs)
+
+    def _init_state(self, dim, boxsize, local_input=False) -> None:
+        """Set all remaining attributes from ``self.decomposition`` (last step)."""
+        self._local_input = local_input  # built by from_local: see add_fields
+        self.dim = dim
+        self.periodic = boxsize is not None
+        self.boxsize = boxsize
         # aliases of this rank's share, not copies
         self.positions = self.decomposition.local_positions
         self.weights = self.decomposition.local_weights
@@ -1062,24 +1191,25 @@ class PointCloud:
         values : array_like or list of array_like
             Field values in the original particle order, each of shape (N,)
             or (N, num_components) with N the *global* particle count. Only
-            read on rank 0 (other ranks may pass None).
+            read on rank 0 (other ranks may pass None). On a cloud built with
+            :meth:`from_local`, every rank instead passes the values of the
+            particles it passed there, in the same order.
         """
+        reads_values = self.rank == 0 or self._local_input
         # Several fields: decided by `names` alone (identical on every rank);
-        # `values` is only checked on rank 0, where it is read.
+        # `values` is only checked where it is read.
         if isinstance(names, (list, tuple)):
             error_msg = None
-            if self.rank == 0 and (
+            if reads_values and (
                 not isinstance(values, (list, tuple)) or len(values) != len(names)
             ):
                 error_msg = (
                     "For several fields, 'values' must be a list/tuple with one "
                     "array per name."
                 )
-            error_msg = execution._bcast(self.comm, error_msg)
-            if error_msg is not None:
-                raise ValueError(error_msg)
+            self._raise_together(error_msg)
             for i, name in enumerate(names):
-                self.add_fields(name, values[i] if self.rank == 0 else None)
+                self.add_fields(name, values[i] if reads_values else None)
             return
 
         name = names
@@ -1090,33 +1220,40 @@ class PointCloud:
                 f"'{name}' is an existing PointCloud attribute and cannot be "
                 "used as a field name."
             )
-        # values are read and checked on rank 0; every rank raises together
-        if self.rank == 0:
-            values_full = np.asarray(values, dtype=np.float32)
-            n_total = int(self.decomposition.counts.sum())
-            shape_ok = values_full.shape[0] == n_total
-            error_msg = (
-                None
-                if shape_ok
-                else f"Length of '{name}' ({values_full.shape[0]}) must match "
-                f"number of points ({n_total})"
+        # checked where they are read; every rank raises together
+        route = self.decomposition.route
+        error_msg = None
+        if reads_values:
+            values = np.asarray(values)
+            n_expected = (
+                int(route.input_counts[self.rank])
+                if self._local_input and route is not None
+                else int(self.decomposition.counts.sum())
             )
+            if values.ndim == 0 or values.shape[0] != n_expected:
+                n_found = values.shape[0] if values.ndim else "scalar"
+                error_msg = (
+                    f"Length of '{name}' ({n_found}) must match number of "
+                    f"points ({n_expected})"
+                )
+        self._raise_together(error_msg)
+
+        if route is None:  # single rank: input order kept
+            values_local = np.array(values, dtype=np.float32, order="C")
         else:
-            values_full = None
-            shape_ok = error_msg = None
-
-        shape_ok, error_msg = execution._bcast(
-            self.comm, (shape_ok, error_msg) if self.rank == 0 else None
-        )
-        if not shape_ok:
-            raise ValueError(error_msg)
-
-        values_sorted = (
-            values_full[self.decomposition.root_order] if self.rank == 0 else None
-        )
-        values_local = execution._scatterv_rows(
-            self.comm, values_sorted, self.decomposition.counts, root=0
-        )
+            if self._local_input:
+                row_shapes = set(self.comm.allgather(values.shape[1:]))
+                if len(row_shapes) > 1:
+                    raise ValueError(
+                        f"'{name}' must have the same number of components on "
+                        f"every rank, found row shapes {sorted(row_shapes)}"
+                    )
+                chunk = np.asarray(values, dtype=np.float32)
+            else:
+                chunk = execution._scatterv_rows(
+                    self.comm, values, route.input_counts, dtype=np.float32
+                )
+            values_local = route.apply(self.comm, chunk)
 
         if self.rank == 0 and hasattr(self, name):
             print(f"Overwriting existing attribute '{name}' on PointCloud instance.")
@@ -1252,12 +1389,70 @@ class PointCloud:
                 f"'{kernel_name}' kernel"
             )
 
+    def _tilted_plane_positions(
+        self,
+        basis: npt.NDArray[np.float64],
+        extent: Any,
+        center: Sequence[float] | None,
+    ) -> tuple[Any, npt.NDArray[np.float32], npt.NDArray[np.float32]]:
+        """Select this rank's particles in the window of a tilted projection plane.
+
+        Returns ``(idx, uv, d_lens)``: the selected particles (by centre), their
+        in-plane coordinates relative to the window's lower corner and the
+        window size. In a periodic box the positions are first wrapped to
+        their image nearest to `center`.
+        """
+        if extent is None:
+            raise ValueError(
+                "a tilted 'plane_projection' needs 'extent': [[u_min, u_max], "
+                "[v_min, v_max]] in the plane, optionally a third row "
+                "[w_min, w_max] along the line of sight, relative to "
+                "'plane_center'"
+            )
+        ext = np.asarray(extent, dtype=np.float64)
+        if ext.shape not in ((2, 2), (3, 2)):
+            raise ValueError(
+                "'extent' of a tilted 'plane_projection' must have shape (2, 2) "
+                f"or (3, 2), got {ext.shape}"
+            )
+        if not np.all(np.isfinite(ext)) or np.any(ext[:, 1] <= ext[:, 0]):
+            raise ValueError(
+                f"'extent' needs finite max > min on every axis, got {ext.tolist()}"
+            )
+        if center is None:
+            center = (
+                0.5 * np.asarray(self.boxsize, dtype=np.float64)
+                if self.boxsize is not None
+                else np.zeros(3)
+            )
+        else:
+            center = np.asarray(center, dtype=np.float64)
+            if center.shape != (3,) or not np.all(np.isfinite(center)):
+                raise ValueError(
+                    f"'plane_center' must be 3 finite numbers, got {center.tolist()}"
+                )
+
+        rel = self.decomposition.local_positions.astype(np.float64) - center
+        if self.periodic:  # image nearest to the centre
+            box = np.asarray(self.boxsize, dtype=np.float64)
+            rel = (rel + 0.5 * box) % box - 0.5 * box
+        rows = np.vstack([basis, np.cross(basis[0], basis[1])])[: ext.shape[0]]
+        uvw = rel @ rows.T  # (n, 2 or 3)
+
+        mask = np.ones(uvw.shape[0], dtype=bool)
+        for d in range(ext.shape[0]):
+            mask &= (uvw[:, d] >= ext[d, 0]) & (uvw[:, d] <= ext[d, 1])
+        idx = slice(None) if mask.all() else np.flatnonzero(mask)
+        uv = (uvw[idx, :2] - ext[:2, 0]).astype(np.float32)
+        d_lens = (ext[:2, 1] - ext[:2, 0]).astype(np.float32)
+        return idx, uv, d_lens
+
     def _prepare_deposition_smoothing(
         self,
         structure: Structure,
         idx: npt.NDArray[np.integer],
         dim: int,
-        plane_projection: list[int] | None = None,
+        plane: list[int] | npt.NDArray[np.float64] | None = None,
     ) -> tuple[
         npt.NDArray[np.float32] | None,
         npt.NDArray[np.float32] | None,
@@ -1279,12 +1474,12 @@ class PointCloud:
             return self.smoothing.smoothing_lengths[idx], None, None
 
         if structure == "covariant":
-            if plane_projection is not None:
+            if plane is not None:
                 _, vals, vecs = execution._dispatch(
                     "project_2d",
                     backend=self.backend,
                     h_tensor=self.smoothing.smoothing_tensors[idx],
-                    plane=plane_projection,
+                    plane=plane,
                 )
             else:
                 vals = self.smoothing.smoothing_tensors_eigvals[idx]
@@ -1543,13 +1738,14 @@ class PointCloud:
         adaptive: bool = True,
         kernel_name: str | None = None,
         structure: Structure | None = None,
-        plane_projection: list[int] | None = None,
+        plane_projection: Sequence[int] | npt.ArrayLike | None = None,
         integration_method: str = "midpoint",
         eta_crit: float = 4.0,
         return_weights: bool = False,
         gather_to_root: bool = True,
         root: int = 0,
         brick: bool | None = None,
+        plane_center: Sequence[float] | None = None,
     ) -> (
         npt.NDArray[np.floating]
         | tuple[npt.NDArray[np.floating], npt.NDArray[np.floating]]
@@ -1593,7 +1789,9 @@ class PointCloud:
             this extent with `gridnums` cells, is non-periodic (whether or
             not `boxsize` was set), and only particles inside are deposited.
             If None, uses ``[0, boxsize]`` with the cloud's periodicity;
-            then `boxsize` must be set.
+            then `boxsize` must be set. For a tilted `plane_projection`,
+            `extent` is required and given in the plane's coordinates (see
+            there).
         adaptive : bool, default True
             If True, use the instance's smoothing data (see
             :meth:`compute_smoothing`) with the selected structure and
@@ -1607,9 +1805,19 @@ class PointCloud:
             and ``covariant``.
         structure : Structure, optional
             Adaptive smoothing structure. Required only when ``adaptive=True``.
-        plane_projection : List[int], optional
-            Indices of the two axes spanning the projection plane for 3D to
-            2D deposition, e.g. ``[0, 1]`` for the x-y plane. The result is
+        plane_projection : List[int] or array_like, optional
+            The projection plane for 3D to 2D deposition: the indices of two
+            coordinate axes, e.g. ``[0, 1]`` for the x-y plane, or two
+            orthonormal basis vectors ``[e1, e2]`` (shape (2, 3)) for a
+            tilted plane, with the line of sight along ``e1 x e2``. A tilted
+            plane needs `extent` as ``[[u_min, u_max], [v_min, v_max]]``,
+            the grid in the plane coordinates ``u = (x - c) . e1`` and
+            ``v = (x - c) . e2`` about ``c = plane_center``, optionally with a
+            third row ``[w_min, w_max]`` along the line of sight (a slab);
+            its grid is never periodic, and in a periodic box every particle
+            enters once, at its image nearest to `plane_center`. Separable
+            kernels are not rotation-invariant and only project onto
+            coordinate planes. The result is
             the column density: each particle deposits its 3D kernel
             integrated along the remaining axis (for covariant smoothing,
             the shadow of its ellipsoid with the projected radial profile),
@@ -1639,6 +1847,10 @@ class PointCloud:
             when every rank needs the grid.
         root : int, default 0
             Destination rank when ``gather_to_root=True``; unused otherwise.
+        plane_center : Sequence[float], optional
+            Origin ``c`` of the coordinates of a tilted `plane_projection`,
+            shape (3,). Default: the box centre ``boxsize / 2``, or the
+            origin without `boxsize`. Only used with a tilted plane.
         brick : bool or None, default None
             Only with several MPI ranks; a single rank always deposits onto
             the full grid and sums nothing. True: every rank deposits onto the
@@ -1683,8 +1895,27 @@ class PointCloud:
             fields, fields_sizes = self._resolve_fields(fields, dtype=np.float32)
         averaged = self._resolve_averaged(averaged, fields_sizes)
 
-        # construct the mask of particles falling into extent
-        if extent is None:
+        # axes: coordinate plane; basis: tilted plane (non-periodic)
+        axes, basis = _resolve_plane_projection(plane_projection, self.dim)
+        plane = axes if basis is None else basis
+        if plane_center is not None and basis is None:
+            raise ValueError(
+                "'plane_center' is only used with a tilted 'plane_projection' "
+                "(basis vectors)"
+            )
+        if basis is not None and adaptive and structure_temp == "separable":
+            raise ValueError(
+                "separable kernels are not rotation-invariant: a tilted "
+                "'plane_projection' needs the 'isotropic' or 'covariant' "
+                "structure (or adaptive=False)"
+            )
+
+        if basis is not None:
+            idx_local, pos_temp, d_lens = self._tilted_plane_positions(
+                basis, extent, plane_center
+            )
+            periodic = False
+        elif extent is None:
             if self.boxsize is None:
                 raise ValueError("Either 'boxsize' must be set or 'extent' provided")
 
@@ -1711,49 +1942,33 @@ class PointCloud:
                 )
             domain_min, domain_max, periodic = ext[:, 0], ext[:, 1], False
 
-        d_lens = domain_max - domain_min
+        if basis is None:
+            d_lens = domain_max - domain_min
 
-        # idx_local selects this rank's particles inside the extent. Without
-        # an extent every (wrapped) particle is inside, and slice(None) keeps
-        # all gathers below views instead of copies.
-        local_positions = self.decomposition.local_positions
-        if extent is None:
-            idx_local = slice(None)
-        else:
-            # column-wise: np.all(..., axis=1) over a length-D axis is
-            # pathologically slow in numpy
-            mask = np.ones(local_positions.shape[0], dtype=bool)
-            for d in range(self.dim):
-                col = local_positions[:, d]
-                mask &= (col >= domain_min[d]) & (col <= domain_max[d])
-            idx_local = slice(None) if mask.all() else np.flatnonzero(mask)
-        pos_temp = local_positions[idx_local]
-        if np.any(domain_min != 0):
-            pos_temp = pos_temp - domain_min
+            # idx_local selects this rank's particles inside the extent.
+            # Without an extent every (wrapped) particle is inside, and
+            # slice(None) keeps all gathers below views instead of copies.
+            local_positions = self.decomposition.local_positions
+            if extent is None:
+                idx_local = slice(None)
+            else:
+                # column-wise: np.all(..., axis=1) over a length-D axis is
+                # pathologically slow in numpy
+                mask = np.ones(local_positions.shape[0], dtype=bool)
+                for d in range(self.dim):
+                    col = local_positions[:, d]
+                    mask &= (col >= domain_min[d]) & (col <= domain_max[d])
+                idx_local = slice(None) if mask.all() else np.flatnonzero(mask)
+            pos_temp = local_positions[idx_local]
+            if np.any(domain_min != 0):
+                pos_temp = pos_temp - domain_min
         weights_temp = self.decomposition.local_weights[idx_local]
         fields_temp = fields[idx_local]
 
-        # if plane_projection is set, collect relevant axes
-        if plane_projection is not None:
-            if self.dim != 3:
-                raise ValueError(
-                    f"Plane projection requires 3D positions, but positions are {self.dim}d"
-                )
-            plane_projection = np.asarray(plane_projection)
-            if (
-                plane_projection.shape != (2,)
-                or not np.issubdtype(plane_projection.dtype, np.integer)
-                or plane_projection[0] == plane_projection[1]
-                or np.any((plane_projection < 0) | (plane_projection > 2))
-            ):
-                raise ValueError(
-                    "'plane_projection' must be two distinct axis indices in "
-                    f"[0, 2], got {plane_projection.tolist()}"
-                )
-            plane_projection = [int(a) for a in plane_projection]
-
-            pos_temp = np.take(pos_temp, plane_projection, axis=1)
-            d_lens = np.take(d_lens, plane_projection).astype(np.float32)
+        if axes is not None:
+            # coordinate plane: keep the two axes
+            pos_temp = np.take(pos_temp, axes, axis=1)
+            d_lens = np.take(d_lens, axes).astype(np.float32)
 
         # resolve deposition dimension and gridnums
         dep_dim = pos_temp.shape[1]
@@ -1765,7 +1980,7 @@ class PointCloud:
                 structure_temp,
                 idx_local,
                 dep_dim,
-                plane_projection,
+                plane,
             )
 
         deposit_kwargs = {
@@ -1781,7 +1996,7 @@ class PointCloud:
             "integration_method": integration_method,
             "eta_crit": eta_crit,
         }
-        if plane_projection is not None and structure_temp in (
+        if plane is not None and structure_temp in (
             "isotropic",
             "covariant",
         ):

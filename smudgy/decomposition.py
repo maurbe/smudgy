@@ -23,8 +23,45 @@ _DEFAULT_BITS_PER_DIM = {1: 64, 2: 32, 3: 21}
 
 
 @dataclass
+class ExchangeRoute:
+    """How the particles moved from their input rank to their owning rank.
+
+    Recorded by :func:`hilbert_decompose`, so that per-particle fields given in
+    the input layout can follow the particles later without any sorting.
+
+    Parameters
+    ----------
+    input_counts : np.ndarray
+        Number of particles each rank held before the exchange, shape (size,).
+    send_order : np.ndarray
+        This rank's input rows grouped by destination rank, shape (n_input,).
+    send_counts, recv_counts : np.ndarray
+        Rows sent to / received from each rank, shape (size,).
+    recv_order : np.ndarray
+        Order of the received rows along the Hilbert curve, shape (n_local,).
+    """
+
+    input_counts: np.ndarray
+    send_order: np.ndarray
+    send_counts: np.ndarray
+    recv_counts: np.ndarray
+    recv_order: np.ndarray
+
+    def apply(self, comm: MPI.Comm, rows: np.ndarray) -> np.ndarray:
+        """Move `rows` (this rank's input layout) to the particles' owners.
+
+        Collective call. Returns the rows of this rank's local particles,
+        shape (n_local, ...).
+        """
+        received = execution._alltoallv_rows(
+            comm, rows[self.send_order], self.send_counts, self.recv_counts
+        )
+        return received[self.recv_order]
+
+
+@dataclass
 class DecompositionInfo:
-    """Result of :func:`hilbert_partition_and_scatter`.
+    """Result of :func:`hilbert_decompose`.
 
     Parameters
     ----------
@@ -43,9 +80,9 @@ class DecompositionInfo:
     boundary_codes : np.ndarray
         Partition boundaries along the Hilbert curve, shape (size + 1,): rank
         ``i`` owns codes in ``[boundary_codes[i], boundary_codes[i+1])``.
-    root_order : np.ndarray or None
-        Hilbert-sort permutation of the input particles, shape (N,), on the
-        root rank only (None elsewhere); used to split fields added later.
+    route : ExchangeRoute or None
+        How the particles got here, used to distribute fields added later.
+        None on a single rank, where the particles keep their input order.
     """
 
     local_positions: np.ndarray = None
@@ -55,7 +92,7 @@ class DecompositionInfo:
     domain_min: np.ndarray = None
     domain_max: np.ndarray = None
     boundary_codes: np.ndarray = None
-    root_order: np.ndarray = None
+    route: ExchangeRoute = None
 
 
 @dataclass
@@ -307,6 +344,175 @@ def hilbert_encode(
     return _transpose_to_index(transpose, bits_per_dim)
 
 
+def _find_splitters(
+    comm: MPI.Comm,
+    sorted_keys: npt.NDArray[np.uint64],
+    counts: npt.NDArray[np.int64],
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.uint64]]:
+    """Cut every rank's sorted keys such that rank r ends up with ``counts[r]`` of them.
+
+    The cuts are those of a stable sort of all ranks' keys, concatenated in
+    rank order: equal keys are ordered by source rank, then by their position
+    in `sorted_keys`. Only counts are communicated.
+
+    Returns
+    -------
+    cuts : np.ndarray
+        ``sorted_keys[cuts[r]:cuts[r + 1]]`` belongs to rank r, shape (size + 1,).
+    boundary_codes : np.ndarray
+        See :class:`DecompositionInfo`; identical on every rank.
+    """
+    max_code = np.iinfo(np.uint64).max
+    # global position of the first particle of ranks 1..size-1
+    starts = np.cumsum(counts)[:-1]
+    occupied = starts < counts.sum()  # False: this and all later ranks are empty
+
+    # Bisect for the key at each start: the smallest key with more than `start`
+    # keys <= it. At most 64 rounds, whatever the number of particles.
+    low = np.where(occupied, np.uint64(0), max_code)
+    high = np.full(starts.size, max_code, dtype=np.uint64)
+    n_below = np.empty(starts.size, dtype=np.int64)
+    while np.any(low < high):
+        mid = low + (high - low) // np.uint64(2)
+        local = np.searchsorted(sorted_keys, mid, side="right").astype(np.int64)
+        comm.Allreduce(local, n_below, op=MPI.SUM)
+        reached = (n_below > starts) | ~occupied
+        high = np.where(reached, mid, high)
+        low = np.where(reached, low, mid + np.uint64(1))
+
+    # Particles with exactly the splitter key can lie on both sides of the
+    # cut: the first `starts - n_smaller` of them (in rank order) go left.
+    smaller = np.searchsorted(sorted_keys, low, side="left").astype(np.int64)
+    equal = np.searchsorted(sorted_keys, low, side="right").astype(np.int64) - smaller
+    n_smaller = np.empty_like(smaller)
+    comm.Allreduce(smaller, n_smaller, op=MPI.SUM)
+    equal_before = np.zeros_like(equal)
+    comm.Exscan(equal, equal_before, op=MPI.SUM)
+    if comm.Get_rank() == 0:
+        equal_before[:] = 0  # Exscan leaves rank 0 undefined
+    cuts = smaller + np.clip(starts - n_smaller - equal_before, 0, equal)
+    cuts = np.where(occupied, cuts, sorted_keys.size)
+
+    return (
+        np.concatenate(([0], cuts, [sorted_keys.size])),
+        np.concatenate((np.zeros(1, np.uint64), low, np.full(1, max_code))),
+    )
+
+
+def _wrap_into_domain(
+    positions: FloatArray, domain_min: FloatArray, domain_max: FloatArray
+) -> FloatArray:
+    """Wrap float32 positions into the periodic domain ``[domain_min, domain_max)``.
+
+    Values just below the upper edge can round up to it, which scipy's
+    periodic cKDTree rejects, hence the clip to the largest float32 below it.
+    """
+    domain_min = np.asarray(domain_min, dtype=np.float32)
+    domain_max = np.asarray(domain_max, dtype=np.float32)
+    wrapped = domain_min + np.mod(positions - domain_min, domain_max - domain_min)
+    return np.minimum(wrapped, np.nextafter(domain_max, np.float32(0)))
+
+
+def hilbert_decompose(
+    comm: MPI.Comm,
+    positions: FloatArray,
+    weights: FloatArray,
+    domain_min: FloatArray,
+    domain_max: FloatArray,
+    periodic: bool = False,
+    backend: str | None = None,
+) -> DecompositionInfo:
+    """Redistribute particles into count-balanced intervals of a Hilbert curve.
+
+    Collective call. Every rank passes the particles it holds, in any order
+    and number; no rank ever sees all of them. The original index of a
+    particle is its position in the concatenation of all ranks' inputs (rank
+    order), and particles with equal Hilbert keys keep that order. The result
+    therefore does not depend on how the particles were spread over the ranks.
+
+    Parameters
+    ----------
+    comm : MPI.Comm
+        MPI communicator.
+    positions : np.ndarray
+        Positions of the particles held by this rank, shape (n_input, D).
+    weights : np.ndarray
+        Weights of the particles held by this rank, shape (n_input,).
+    domain_min, domain_max : np.ndarray
+        Domain bounds, shape (D,), identical on every rank.
+    periodic : bool, default False
+        Whether the domain is periodic; positions are then wrapped into it.
+    backend : {"numpy", "quadrants"} or None, default None
+        Where the Hilbert keys are computed and sorted; see
+        :func:`hilbert_encode` and :func:`hilbert_argsort`. Same partition
+        either way.
+
+    Returns
+    -------
+    DecompositionInfo
+        This rank's share of the point cloud and its provenance.
+    """
+    rank = comm.Get_rank()
+    size = comm.Get_size()
+    if periodic:
+        positions = _wrap_into_domain(positions, domain_min, domain_max)
+
+    if size == 1:
+        # single rank: no encode/sort/exchange, particles keep input order
+        n = positions.shape[0]
+        counts = np.array([n], dtype=np.int64)
+        return DecompositionInfo(
+            local_positions=np.ascontiguousarray(positions),
+            local_weights=np.ascontiguousarray(weights),
+            local_global_indices=np.arange(n, dtype=np.int64),
+            counts=counts,
+            domain_min=np.asarray(domain_min),
+            domain_max=np.asarray(domain_max),
+            boundary_codes=_partition_boundary_codes(
+                np.empty(0, dtype=np.uint64), counts
+            ),
+        )
+
+    input_counts = np.array(comm.allgather(positions.shape[0]), dtype=np.int64)
+    counts = execution._balanced_counts(int(input_counts.sum()), size)
+
+    codes = hilbert_encode(
+        positions, domain_min, domain_max, periodic=periodic, backend=backend
+    )
+    send_order = hilbert_argsort(codes, backend=backend)
+    codes = codes[send_order]
+    cuts, boundary_codes = _find_splitters(comm, codes, counts)
+
+    # The rows arrive grouped by source rank, i.e. by ascending original index
+    # for equal keys, so a stable sort gives the global order.
+    send_counts = np.diff(cuts)
+    recv_counts = execution._alltoall_counts(comm, send_counts)
+    codes = execution._alltoallv_rows(comm, codes, send_counts, recv_counts)
+    route = ExchangeRoute(
+        input_counts=input_counts,
+        send_order=send_order,
+        send_counts=send_counts,
+        recv_counts=recv_counts,
+        recv_order=hilbert_argsort(codes, backend=backend),
+    )
+    del codes
+
+    first_index = int(input_counts[:rank].sum())
+    global_indices = np.arange(
+        first_index, first_index + positions.shape[0], dtype=np.int64
+    )
+    return DecompositionInfo(
+        local_positions=route.apply(comm, positions),
+        local_weights=route.apply(comm, weights),
+        local_global_indices=route.apply(comm, global_indices),
+        counts=counts,
+        domain_min=np.asarray(domain_min),
+        domain_max=np.asarray(domain_max),
+        boundary_codes=boundary_codes,
+        route=route,
+    )
+
+
 def hilbert_partition_and_scatter(
     comm: MPI.Comm,
     positions: FloatArray | None,
@@ -317,7 +523,11 @@ def hilbert_partition_and_scatter(
     root: int = 0,
     backend: str | None = None,
 ) -> DecompositionInfo:
-    """Sort particles along a Hilbert curve and distribute count-balanced chunks.
+    """Distribute particles held by one rank; see :func:`hilbert_decompose`.
+
+    `root` only sends every rank an equal, unsorted chunk of its arrays,
+    converted to float32 one chunk at a time. The ranks then sort and exchange
+    these among themselves. The input arrays are never modified or aliased.
 
     Parameters
     ----------
@@ -326,80 +536,51 @@ def hilbert_partition_and_scatter(
     positions : np.ndarray or None
         All particle positions, shape (N, D); only read on ``root``.
     weights : np.ndarray or None
-        All particle weights, shape (N,); only read on ``root``.
+        All particle weights, shape (N,); only read on ``root``. None there
+        means unit weights.
     domain_min, domain_max : np.ndarray
         Domain bounds, shape (D,), identical on every rank.
     periodic : bool, default False
-        Whether the domain is periodic.
+        Whether the domain is periodic; positions are then wrapped into it.
     root : int, default 0
         Rank holding the input arrays.
     backend : {"numpy", "quadrants"} or None, default None
-        Where `root` computes and sorts the Hilbert keys; see
-        :func:`hilbert_encode` and :func:`hilbert_argsort`. Same partition
-        either way.
+        See :func:`hilbert_decompose`.
 
     Returns
     -------
     DecompositionInfo
-        This rank's chunk of the point cloud and its provenance.
+        This rank's share of the point cloud and its provenance.
     """
-    rank = comm.Get_rank()
-    size = comm.Get_size()
-
+    rank, size = comm.Get_rank(), comm.Get_size()
+    dtype = np.float32
     if size == 1:
-        # single rank: no encode/sort/scatter, particles keep input order
-        n = positions.shape[0]
-        counts = np.array([n], dtype=np.int64)
-        local_global_indices = np.arange(n, dtype=np.int64)
-        return DecompositionInfo(
-            local_positions=np.ascontiguousarray(positions),
-            local_weights=np.ascontiguousarray(weights),
-            local_global_indices=local_global_indices,
-            counts=counts,
-            domain_min=np.asarray(domain_min),
-            domain_max=np.asarray(domain_max),
-            boundary_codes=_partition_boundary_codes(
-                np.empty(0, dtype=np.uint64), counts
-            ),
-            root_order=local_global_indices,
-        )
-
-    if rank == root:
-        n = positions.shape[0]
-        codes = hilbert_encode(
-            positions, domain_min, domain_max, periodic=periodic, backend=backend
-        )
-        order = hilbert_argsort(codes, backend=backend)
-        counts = execution._balanced_counts(n, size)
-        positions_sorted = np.ascontiguousarray(positions[order])
-        weights_sorted = np.ascontiguousarray(weights[order])
-        global_indices_sorted = np.ascontiguousarray(order.astype(np.int64))
-        boundary_codes = _partition_boundary_codes(codes[order], counts)
+        positions = np.array(positions, dtype=dtype, order="C")
+        unit_weights = weights is None
+        if not unit_weights:
+            weights = np.array(weights, dtype=dtype, order="C")
     else:
-        counts = positions_sorted = weights_sorted = global_indices_sorted = None
-        boundary_codes = None
-
-    counts, boundary_codes = comm.bcast(
-        (counts, boundary_codes) if rank == root else None, root=root
-    )
-
-    local_positions = execution._scatterv_rows(
-        comm, positions_sorted, counts, root=root
-    )
-    local_weights = execution._scatterv_rows(comm, weights_sorted, counts, root=root)
-    local_global_indices = execution._scatterv_rows(
-        comm, global_indices_sorted, counts, root=root
-    )
-
-    return DecompositionInfo(
-        local_positions=local_positions,
-        local_weights=local_weights,
-        local_global_indices=local_global_indices,
-        counts=counts,
-        domain_min=np.asarray(domain_min),
-        domain_max=np.asarray(domain_max),
-        boundary_codes=boundary_codes,
-        root_order=global_indices_sorted,
+        n, unit_weights = comm.bcast(
+            (positions.shape[0], weights is None) if rank == root else None, root=root
+        )
+        counts = execution._balanced_counts(n, size)
+        positions = execution._scatterv_rows(
+            comm, positions, counts, root=root, dtype=dtype
+        )
+        if not unit_weights:
+            weights = execution._scatterv_rows(
+                comm, weights, counts, root=root, dtype=dtype
+            )
+    if unit_weights:
+        weights = np.ones(positions.shape[0], dtype=dtype)
+    return hilbert_decompose(
+        comm,
+        positions,
+        weights,
+        domain_min,
+        domain_max,
+        periodic=periodic,
+        backend=backend,
     )
 
 

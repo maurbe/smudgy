@@ -59,6 +59,17 @@ def _cases():
             "quadrants",
         ),
         (
+            "covariant_tilted_plane",
+            dict(
+                base,
+                structure="covariant",
+                plane_projection=np.array([[0.6, 0.8, 0.0], [0.0, 0.0, 1.0]]),
+                extent=[[-0.6, 0.6], [-0.5, 0.5]],
+                plane_center=[0.1, 0.9, 0.5],  # the blob at the periodic corner
+            ),
+            "quadrants",
+        ),
+        (
             "weights_only",
             dict(fields=None, averaged=False, gridnums=24, structure="isotropic"),
             "quadrants",

@@ -270,7 +270,7 @@ The central method for this kind of operation is {py:meth}`~smudgy.pointcloud.Po
 
 The following arguments are _optional_ but can be useful in certain situations:
 
-+ `plane_projection`: two axes spanning a projection plane, e.g. `[0, 1]` → 'xy' or `[2, 1]` → 'zy'. The 3D cloud is then deposited onto a 2D grid as a column density: every kernel is integrated along the line of sight (see the {doc}`projection tutorial <../tutorials/deposition/projections>`). With `extent`, particles are selected by their centre, so a kernel straddling the slab boundary counts fully or not at all.
++ `plane_projection`: two axes spanning a projection plane, e.g. `[0, 1]` → 'xy' or `[2, 1]` → 'zy', or two orthonormal basis vectors `[e1, e2]` for a tilted plane. The 3D cloud is then deposited onto a 2D grid as a column density: every kernel is integrated along the line of sight (see the {doc}`projection tutorial <../tutorials/deposition/projections>`). With `extent`, particles are selected by their centre, so a kernel straddling the slab boundary counts fully or not at all. A tilted plane is never periodic and needs `extent` in its own coordinates about `plane_center` (`[[u_min, u_max], [v_min, v_max]]`, optionally a depth row `[w_min, w_max]`); separable kernels only project onto coordinate planes.
 + `return_weights`: whether to also return the weights grid $\sum_i m_i I_{\mathrm{cell},i}$.
 + `integration_method`: one of `'midpoint'`, `'trapezoidal'`, `'simpson'`, the quadrature rule for integrating `isotropic` and `covariant` kernels over cells (`separable` kernels are integrated analytically).
 + `eta_crit`: parameter controlling {ref}`anti-aliasing <anti-aliasing>`.

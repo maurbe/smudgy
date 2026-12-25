@@ -3,7 +3,7 @@
 import numpy as np
 import quadrants as qd
 
-from .._common import BASIS_VECTORS, as_f32
+from .._common import as_f32, plane_basis
 from .linalg import sym_eig_descending
 
 
@@ -51,8 +51,8 @@ def _project_2d_kernel(
                 eigvecs_out[n, a, b] = eigvecs[a, b]
 
 
-def project_2d(h_tensor: np.ndarray, plane: tuple[int, int] = (0, 1)):
-    """Shadow of 3D smoothing tensors on a coordinate plane, with its eigensystem.
+def project_2d(h_tensor: np.ndarray, plane=(0, 1)):
+    """Shadow of 3D smoothing tensors on a plane, with its eigensystem.
 
     The projected tensor is ``H_2 = (P H H^T P^T)^(1/2)``, with ``P`` the
     (2, 3) matrix of the plane's basis vectors: the outline of the smoothing
@@ -64,8 +64,9 @@ def project_2d(h_tensor: np.ndarray, plane: tuple[int, int] = (0, 1)):
     ----------
     h_tensor : np.ndarray
         Array of 3D smoothing tensors of shape (N, 3, 3).
-    plane : Tuple[int, int], optional
-        Indices of the basis vectors for the 2D plane, default is (0, 1).
+    plane : Tuple[int, int] or array_like, optional
+        Indices of the coordinate axes spanning the plane, default (0, 1),
+        or its orthonormal basis vectors as rows, shape (2, 3).
 
     Returns
     -------
@@ -79,8 +80,8 @@ def project_2d(h_tensor: np.ndarray, plane: tuple[int, int] = (0, 1)):
 
     """
     h_tensor = as_f32(h_tensor)
-    ea = as_f32(BASIS_VECTORS[plane[0]])
-    eb = as_f32(BASIS_VECTORS[plane[1]])
+    P = as_f32(plane_basis(plane))
+    ea, eb = as_f32(P[0]), as_f32(P[1])
 
     N = h_tensor.shape[0]
     h2d = np.zeros((N, 2, 2), dtype=np.float32)

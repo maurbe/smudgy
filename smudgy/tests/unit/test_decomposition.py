@@ -252,7 +252,7 @@ class TestSizeOneFastPath:
         np.testing.assert_array_equal(info.local_positions, positions)
         np.testing.assert_array_equal(info.local_weights, weights)
         np.testing.assert_array_equal(info.local_global_indices, np.arange(n))
-        np.testing.assert_array_equal(info.root_order, np.arange(n))
+        assert info.route is None
         np.testing.assert_array_equal(info.counts, [n])
         assert info.boundary_codes[0] == 0
         assert info.boundary_codes[-1] == np.iinfo(np.uint64).max

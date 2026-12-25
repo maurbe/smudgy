@@ -1,7 +1,7 @@
 """Buffer-based MPI reductions in `smudgy.execution` (no pickling).
 
 Checks `_reduce_sum` (Allreduce), `_reduce_sum_to_root` (Reduce) and
-`_gatherv_rows` (Gatherv) against numpy references, on C-contiguous arrays, on the
+the row exchanges (`_scatterv_rows`, `_gatherv_rows`, `_alltoallv_rows`) against numpy references, on C-contiguous arrays, on the
 ``moveaxis`` views the quadrants deposition returns (reduced in place on the
 contiguous base), on read-only inputs, and with a tiny chunk size that forces
 the chunked path used for > 2**30-element grids. Also checks the per-rank
@@ -63,14 +63,49 @@ def _run_under_mpi():
             else:
                 assert f is None and w is None
 
-    # Gatherv with unequal (and zero) row counts, multi-dim rows
-    rows = np.full((rank, 2, 3), rank, dtype=np.int64)
-    out = execution._gatherv_rows(comm, rows, root=0)
-    if rank == 0:
-        expect = np.concatenate([np.full((r, 2, 3), r) for r in range(size)])
-        np.testing.assert_array_equal(out, expect)
-    else:
-        assert out is None
+    # row exchanges with unequal (and zero) row counts, multi-dim rows; 7
+    # elements per message splits rows (6 elements) across messages
+    counts = np.arange(size) * 3  # rank 0 gets no rows
+    first = np.concatenate(([0], np.cumsum(counts)))
+    full = np.arange(first[-1] * 6, dtype=np.float64).reshape(-1, 2, 3)
+    mine = full[first[rank] : first[rank + 1]]
+    for max_count in (2**30, 7):
+        execution._MAX_COUNT = max_count
+        for root in (0, size - 1):
+            is_root = rank == root
+            out = execution._gatherv_rows(comm, mine, root=root)
+            if is_root:
+                np.testing.assert_array_equal(out, full)
+            else:
+                assert out is None
+            for dtype in (None, np.float32):
+                got = execution._scatterv_rows(
+                    comm,
+                    full if is_root else None,
+                    counts,
+                    root=root,
+                    dtype=dtype,
+                )
+                np.testing.assert_array_equal(got, mine)
+                assert got.dtype == (dtype or np.float64)
+                assert not np.shares_memory(got, full)
+
+    # rank s sends (s + d) % 3 rows of value 10 s + d to rank d
+    for row_shape, dtype in (((), np.int64), ((2, 3), np.float32), ((2,), bool)):
+        send_counts = np.array([(rank + d) % 3 for d in range(size)])
+        rows = np.concatenate(
+            [np.full((c, *row_shape), 10 * rank + d) for d, c in enumerate(send_counts)]
+        ).astype(dtype)
+        recv_counts = execution._alltoall_counts(comm, send_counts)
+        np.testing.assert_array_equal(
+            recv_counts, [(s + rank) % 3 for s in range(size)]
+        )
+        expect = np.concatenate(
+            [np.full((c, *row_shape), 10 * s + rank) for s, c in enumerate(recv_counts)]
+        ).astype(dtype)
+        got = execution._alltoallv_rows(comm, rows, send_counts, recv_counts)
+        np.testing.assert_array_equal(got, expect)
+        assert got.dtype == expect.dtype
 
     # every rank sees its node-local rank from the launcher
     local_rank, local_size = _node.node_local()

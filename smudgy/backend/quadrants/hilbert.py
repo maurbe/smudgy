@@ -2,9 +2,8 @@
 
 The numpy reference (:mod:`smudgy.decomposition`) builds the keys with one
 vectorized pass per bit and axis, creating full-size temporaries each time,
-and sorts them with a stable ``np.argsort``. Both run on the root rank only,
-before the particles are scattered, so for large clouds they dominated the
-set-up time of a multi-rank run. Here every particle's key is computed by one
+and sorts them with a stable ``np.argsort``, which dominates the set-up time of
+a multi-rank run. Here every particle's key is computed by one
 thread, and the keys are sorted by Quadrants' radix sort.
 
 Both functions return exactly what the numpy reference returns: the keys bit

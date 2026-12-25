@@ -18,6 +18,18 @@ INTERPOLATION_MODES = ("field", "gradient", "divergence", "curl")
 BASIS_VECTORS = np.eye(3, dtype=np.float32)
 
 
+def plane_basis(plane):
+    """(2, 3) float64 matrix P of a projection plane, rows e_1 and e_2.
+
+    `plane` is either two coordinate axis indices (rows of the identity) or
+    the two basis vectors themselves, shape (2, 3), assumed orthonormal.
+    """
+    arr = np.asarray(plane)
+    if arr.shape == (2, 3):
+        return arr.astype(np.float64)
+    return BASIS_VECTORS[[int(a) for a in arr]].astype(np.float64)
+
+
 # =============================================================================
 # Input normalisation
 # =============================================================================
