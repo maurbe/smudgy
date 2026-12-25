@@ -13,7 +13,16 @@ import quadrants as qd
 
 from .._common import as_f32, check_fixed_grid_kernel
 from . import check_index_limits
-from .deposition import _FIXED_STENCILS, _brick_index, _grid_spec, _load_grid_spec
+from .deposition import (
+    _FIXED_STENCILS,
+    _QUADRATURE_TABLES,
+    _box_count,
+    _brick_index,
+    _grid_spec,
+    _load_grid_spec,
+    _next_offset,
+)
+from .kernels import build_kernel_sample_grid, create_spherical_kernel
 
 
 # -----------------------------------------------------------------------------
@@ -250,3 +259,278 @@ def deposit_fixed_vjp(
             grad_weights,
         )
     return grad_positions, grad_fields, grad_weights
+
+
+# =============================================================================
+# Isotropic kernel
+# =============================================================================
+@qd.func
+def _combined_cotangent(
+    cot_fields: qd.template(),
+    cot_weights: qd.template(),
+    fields: qd.template(),
+    p,
+    cell,
+) -> qd.f32:
+    """``cot_weights_c + sum_f field_f cot_fields_cf`` of particle `p` in cell `cell`."""
+    g = cot_weights[cell]
+    for f in range(fields.shape[1]):
+        g += fields[p, f] * cot_fields[cell, f]
+    return g
+
+
+@qd.kernel
+def _isotropic_adjoint(
+    evaluate_fn: qd.template(),
+    gradient_fn: qd.template(),
+    kernel_support: qd.f32,
+    dim: qd.template(),
+    quad_points: qd.template(),
+    periodic: qd.template(),
+    eta_crit: qd.f32,
+    positions: qd.types.ndarray(dtype=qd.f32, ndim=2),  # (N, D)
+    fields: qd.types.ndarray(dtype=qd.f32, ndim=2),  # (N, F)
+    smoothing_lengths: qd.types.ndarray(dtype=qd.f32, ndim=1),  # (N,)
+    particle_weights: qd.types.ndarray(dtype=qd.f32, ndim=1),  # (N,)
+    sample_coords: qd.types.ndarray(dtype=qd.f32, ndim=2),  # (S, D)
+    sample_integrals: qd.types.ndarray(dtype=qd.f32, ndim=1),  # (S,)
+    num_samples: qd.i32,
+    cell_size: qd.types.ndarray(dtype=qd.f32, ndim=1),  # (D,)
+    cell_size_inv: qd.types.ndarray(dtype=qd.f32, ndim=1),  # (D,)
+    max_support: qd.f32,
+    grid_spec: qd.types.ndarray(dtype=qd.i32, ndim=2),  # (2, D)
+    cot_fields: qd.types.ndarray(dtype=qd.f32),  # (*grid, F)
+    cot_weights: qd.types.ndarray(dtype=qd.f32),  # grid
+    grad_positions: qd.types.ndarray(dtype=qd.f32, ndim=2),  # (N, D), zeroed output
+    grad_fields: qd.types.ndarray(dtype=qd.f32, ndim=2),  # (N, F), zeroed output
+    grad_weights: qd.types.ndarray(dtype=qd.f32, ndim=1),  # (N,), zeroed output
+    grad_h: qd.types.ndarray(dtype=qd.f32, ndim=1),  # (N,), zeroed output
+):
+    """Adjoint of :func:`.deposition._isotropic`, with the same two branches.
+
+    Quadrature: the particle's share of cell c is ``I_c / T`` with
+    ``T = sum_c I_c``. With the combined cotangent g_c and its mean
+    ``A = sum_c g_c I_c / T``, the gradients are
+
+    - weights: ``A``
+    - field f: ``weight / T * sum_c cot_fields_cf I_c``
+    - positions, h: ``weight / T * sum_c (g_c - A) dI_c``
+
+    The normalisation sigma / h^dim cancels in I_c / T and is left out.
+    Sample table (eta < eta_crit): the samples fall into cells one by one, so
+    the deposit is piecewise constant in positions and h: zero gradient.
+    """
+    N, off = _load_grid_spec(grid_spec, dim)
+    cs = qd.Vector.zero(qd.f32, dim)
+    inv = qd.Vector.zero(qd.f32, dim)
+    for d in qd.static(range(dim)):
+        cs[d] = cell_size[d]
+        inv[d] = cell_size_inv[d]
+
+    for p in range(positions.shape[0]):
+        h = smoothing_lengths[p]
+        clamped = False
+        if qd.static(periodic):
+            if h > max_support:
+                h = max_support
+                clamped = True
+
+        x_cell = qd.Vector.zero(qd.f32, dim)
+        support_cell = qd.Vector.zero(qd.f32, dim)
+        eta = 0.0
+        for d in qd.static(range(dim)):
+            x_cell[d] = positions[p, d] * inv[d]
+            support_cell[d] = kernel_support * h * inv[d]
+            if qd.static(d == 0):
+                eta = support_cell[d]
+            else:
+                eta = qd.min(eta, support_cell[d])
+        eta = 2.0 * eta
+        w_particle = particle_weights[p]
+
+        if eta < eta_crit:
+            grad_w = 0.0
+            for s in range(num_samples):
+                cell = qd.Vector.zero(qd.i32, dim)
+                valid = True
+                for d in qd.static(range(dim)):
+                    x_sample = positions[p, d] + sample_coords[s, d] * h
+                    c, ok = _brick_index(
+                        qd.floor(x_sample * inv[d], int), N[d], off[d], periodic
+                    )
+                    cell[d] = c
+                    valid = valid and ok
+                if valid:
+                    share = sample_integrals[s]
+                    grad_w += share * _combined_cotangent(
+                        cot_fields, cot_weights, fields, p, cell
+                    )
+                    for f in range(fields.shape[1]):
+                        # plain store: only this iteration writes row p
+                        grad_fields[p, f] = (
+                            grad_fields[p, f] + w_particle * share * cot_fields[cell, f]
+                        )
+            grad_weights[p] = grad_w
+
+        else:
+            lo = qd.Vector.zero(qd.i32, dim)
+            ext = qd.Vector.zero(qd.i32, dim)
+            for d in qd.static(range(dim)):
+                i_min = qd.floor(x_cell[d] - support_cell[d], int)
+                i_max = qd.ceil(x_cell[d] + support_cell[d], int) - 1
+                if qd.static(not periodic):
+                    i_min = qd.max(i_min, 0)
+                    i_max = qd.min(i_max, N[d] - 1)
+                lo[d] = i_min
+                ext[d] = i_max - i_min + 1
+
+            total = 0.0  # sum_c I_c
+            total_g = 0.0  # sum_c g_c I_c
+            sum_dx = qd.Vector.zero(qd.f32, dim)  # sum_c dI_c/dx
+            sum_dx_g = qd.Vector.zero(qd.f32, dim)
+            sum_dh = 0.0
+            sum_dh_g = 0.0
+            # cotangents are taken relative to that of one cell: A drops out of
+            # g_c - A, and a large common offset would cost float32 digits
+            g_ref = 0.0
+            s = qd.Vector.zero(qd.i32, dim)
+            for k in range(_box_count(ext, dim)):
+                cell = qd.Vector.zero(qd.i32, dim)
+                for d in qd.static(range(dim)):
+                    c, _ok = _brick_index(lo[d] + s[d], N[d], off[d], periodic)
+                    cell[d] = c
+
+                share = 0.0  # I_c, dI_c/dx and dI_c/dh
+                dshare_dx = qd.Vector.zero(qd.f32, dim)
+                dshare_dh = 0.0
+                for qp in qd.static(quad_points):  # (offset per axis..., weight)
+                    r_vec = qd.Vector.zero(qd.f32, dim)
+                    r2 = 0.0
+                    for d in qd.static(range(dim)):
+                        r_vec[d] = (x_cell[d] - (lo[d] + s[d] + qp[d])) * cs[d]
+                        r2 += r_vec[d] * r_vec[d]
+                    r = qd.sqrt(r2)
+                    q = r / h
+                    share += qp[dim] * evaluate_fn(q, dim)
+                    slope = qp[dim] * gradient_fn(q, qd.Vector([1.0]), dim)[0]
+                    if r > 0.0:
+                        dshare_dx += slope / (r * h) * r_vec
+                    dshare_dh -= slope * q / h
+
+                g = _combined_cotangent(cot_fields, cot_weights, fields, p, cell)
+                if k == 0:
+                    g_ref = g
+                g -= g_ref
+                total += share
+                total_g += g * share
+                sum_dx += dshare_dx
+                sum_dx_g += g * dshare_dx
+                sum_dh += dshare_dh
+                sum_dh_g += g * dshare_dh
+                for f in range(fields.shape[1]):
+                    grad_fields[p, f] = grad_fields[p, f] + share * cot_fields[cell, f]
+                s = _next_offset(s, ext, dim)
+
+            if total > 0.0:
+                mean_g = total_g / total
+                scale = w_particle / total
+                grad_weights[p] = g_ref + mean_g
+                for d in qd.static(range(dim)):
+                    grad_positions[p, d] = scale * (sum_dx_g[d] - mean_g * sum_dx[d])
+                if not clamped:
+                    grad_h[p] = scale * (sum_dh_g - mean_g * sum_dh)
+                for f in range(fields.shape[1]):
+                    grad_fields[p, f] = scale * grad_fields[p, f]
+
+
+def _radial_geometry(support, boxsizes, gridnums):
+    """Cell sizes, their inverses and the periodic cap on h, as in the forward pass."""
+    cell_sizes = [float(b) / int(n) for b, n in zip(boxsizes, gridnums)]
+    max_support = min(0.5 * float(b) / support for b in boxsizes)
+    return cell_sizes, [1.0 / c for c in cell_sizes], max_support
+
+
+def sampled_fraction(hsml, boxsizes, gridnums, *, kernel_name, eta_crit, periodic):
+    """Fraction of particles deposited with the sample table (eta < eta_crit).
+
+    These have zero position and smoothing-length gradients.
+    """
+    support = create_spherical_kernel(kernel_name).support
+    _, inv, max_support = _radial_geometry(support, boxsizes, gridnums)
+    h = np.minimum(hsml, max_support) if periodic else hsml
+    return float(np.mean(2.0 * support * h * min(inv) < eta_crit)) if len(h) else 0.0
+
+
+def deposit_isotropic_vjp(
+    particle_positions,
+    particle_fields,
+    particle_weights,
+    particle_hsml,
+    boxsizes,
+    cot_fields,
+    cot_weights,
+    *,
+    kernel_name,
+    periodic,
+    integration_method="midpoint",
+    eta_crit=4.0,
+):
+    """Adjoint of :func:`.deposition.deposit` with ``structure="isotropic"``.
+
+    Parameters as in :func:`deposit_fixed_vjp`, plus the smoothing lengths
+    (N,), the cell quadrature rule and `eta_crit` of the forward call.
+
+    Returns
+    -------
+    grad_positions, grad_fields, grad_weights, grad_hsml : np.ndarray
+        float32 arrays of shape (N, D), (N, F), (N,) and (N,). Positions and
+        smoothing lengths are independent inputs here. Their gradients are
+        zero for particles below `eta_crit` (see :func:`sampled_fraction`),
+        and that of h also where the forward pass caps h at half the box.
+
+    """
+    positions = as_f32(particle_positions)
+    fields = as_f32(particle_fields)
+    cot_weights = as_f32(cot_weights)
+    cot_fields = as_f32(np.moveaxis(np.asarray(cot_fields), 0, -1))
+    check_index_limits(particle_fields=fields, cot_fields=cot_fields)
+
+    n, dim = positions.shape
+    gridnums = cot_weights.shape
+    kspec = create_spherical_kernel(kernel_name)
+    cell_sizes, inv, max_support = _radial_geometry(kspec.support, boxsizes, gridnums)
+    table = build_kernel_sample_grid(kernel_name, dim, eta_crit)
+    spec, _, _ = _grid_spec(gridnums, periodic)
+
+    grad_positions = np.zeros((n, dim), dtype=np.float32)
+    grad_fields = np.zeros(fields.shape, dtype=np.float32)
+    grad_weights = np.zeros(n, dtype=np.float32)
+    grad_hsml = np.zeros(n, dtype=np.float32)
+    if n:
+        _isotropic_adjoint(
+            kspec.evaluate,
+            kspec.gradient,
+            kspec.support,
+            dim,
+            _QUADRATURE_TABLES[dim][integration_method],
+            bool(periodic),
+            float(eta_crit),
+            positions,
+            fields,
+            as_f32(particle_hsml),
+            as_f32(particle_weights),
+            table["coords"],
+            table["integrals"],
+            table["count"],
+            np.array(cell_sizes, dtype=np.float32),
+            np.array(inv, dtype=np.float32),
+            max_support,
+            spec,
+            cot_fields,
+            cot_weights,
+            grad_positions,
+            grad_fields,
+            grad_weights,
+            grad_hsml,
+        )
+    return grad_positions, grad_fields, grad_weights, grad_hsml

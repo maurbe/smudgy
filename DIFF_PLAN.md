@@ -2,7 +2,7 @@
 
 Delete when §D is merged. Branch `dev_diff`, created from `dev-mpi-decomp` @ 9a93354. Written 2026-12-25.
 Replaces the approach in TODO §D where the two differ (see "Changes to TODO §D").
-Status: decisions taken (section 6); steps 1-3 done (2026-12-25), next: step 4.
+Status: decisions taken (section 6); steps 1-4 done (2026-12-25), next: step 5 (covariant).
 
 ## 1. Summary
 
@@ -111,7 +111,7 @@ part of the grid cotangent.
 
 **Decided 2026-12-25:** D1 yes, D2 yes, D3 **no** (no widening; the forward result stays that of `deposit`), D4 **accept the jumps**
 (taper + `volume_preserving` kept as a later optimisation), D5 yes, D6 JAX first, then PyTorch, D7 yes, D8 resolved (`dev-mpi-decomp`
-is merged into `origin/dev`). Open for step 4: what the position and h gradients of particles below `eta_crit` should be.
+is merged into `origin/dev`). Particles below `eta_crit`: zero position and h gradients, with a warning giving their fraction.
 
 - **D3**: the forward result in differentiable mode then differs from the default one. h_f sets resolution against gradient quality;
   start with a kernel diameter of 4 cells. It affects large kernels slightly too.
@@ -129,7 +129,8 @@ One commit per step. Each step: full test suite, golden snapshot unchanged, fini
 **Phase 1: deposit, single rank**
 3. **Done.** Fixed grid (CIC and higher): x, m, f, incl. `averaged`. `extent` and planes: step 6. Backward / forward time
    (1e6 particles, 128³): 0.4-0.6 CPU, 0.6-1.0 Metal. Averaged maps jump where a particle touches an empty cell (documented).
-4. Isotropic: x, m, f, h. Includes D3.
+4. **Done.** Isotropic: x, m, f, h (h as an independent input). Backward / forward time (2e5 particles, 128³): 0.9 CPU, 0.6 Metal;
+   sampled branch 2.0 CPU, 4.5 Metal (forward sums the samples per cell in a local buffer, the adjoint does not: step 14).
 5. Covariant: x, m, f, H.
 6. Separable, plane projection (`H₂ = (P H² Pᵀ)^½`, same formula as in section 5), `averaged`, `extent`.
 

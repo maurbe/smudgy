@@ -209,8 +209,12 @@ def test_errors():
     _, x, m, f = _particles(2)
     pc = _cloud(x, m, 2)
     fixed = dict(averaged=False, gridnums=8, adaptive=False)
-    with pytest.raises(NotImplementedError, match="adaptive=False"):
-        smudgy.diff.deposit(pc, None, False, 8, kernel_name="cubic_spline")
+    with pytest.raises(NotImplementedError, match="covariant"):
+        smudgy.diff.deposit(
+            pc, None, False, 8, kernel_name="cubic_spline", structure="covariant"
+        )
+    with pytest.raises(ValueError, match="adaptive=True"):
+        smudgy.diff.deposit(pc, f, kernel_name="cic", wrt="smoothing_lengths", **fixed)
     with pytest.raises(NotImplementedError, match="extent"):
         smudgy.diff.deposit(pc, f, extent=[[0, 1]] * 2, kernel_name="cic", **fixed)
     with pytest.raises(ValueError, match="ngp"):
