@@ -66,7 +66,9 @@ def _check_partitions(comm, backend):
     ns = (0, 1, size - 1, size, 37, 5000)
     modes = ("uniform", "ties", "same", "corner", "clustered")
     cases = itertools.product((1, 2, 3), modes, ns, (0, 1))
-    if size > 5:  # more ranks than cores on small machines: keep it short
+    # more ranks than cores on small machines: keep it short. MS-MPI is over 10x
+    # slower than MPICH there, already with 5 ranks on the CI runners.
+    if size > 5 or (size == 5 and sys.platform == "win32"):
         cases = itertools.product((3,), modes, (size - 1, 5000), (0,))
     for dim, mode, n, periodic in cases:
         x, w = _cloud(n, dim, mode)
