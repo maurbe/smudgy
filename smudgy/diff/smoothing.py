@@ -1,6 +1,7 @@
 """Differentiable :meth:`smudgy.PointCloud.compute_smoothing`."""
 
-from ._common import _check_supported, _cotangent
+from ._chain import smoothing_chain
+from ._common import _SMOOTHING, _check_supported, _cotangent
 
 
 def compute_smoothing(
@@ -40,10 +41,10 @@ def compute_smoothing(
 
     Notes
     -----
-    The other functions of :mod:`smudgy.diff` return ``"positions"`` and
-    ``"weights"`` at fixed smoothing. Passing their ``"smoothing_lengths"`` or
-    ``"smoothing_tensors"`` gradient to this pullback and adding the result
-    gives the total derivative, for smoothing that follows the particles.
+    The other functions of :mod:`smudgy.diff` include this step by default:
+    their ``"positions"`` and ``"weights"`` are total derivatives. This one is
+    for losses that depend on the smoothing itself, or to chain by hand after
+    ``freeze_smoothing=True`` (do not combine both, that counts it twice).
 
     The neighbour indices are constants. A smoothing length changes
     continuously when another particle becomes the last neighbour, but its
@@ -52,53 +53,26 @@ def compute_smoothing(
 
     Examples
     --------
-    Total gradient of a map with respect to the positions::
+    Move particles towards equal smoothing lengths::
 
-        h, smoothing_pullback = smudgy.diff.compute_smoothing(pc, 32, "isotropic")
-        rho, pullback = smudgy.diff.deposit(
-            pc, None, False, 64, kernel_name="wendland_c4", structure="isotropic"
-        )
-        grads = pullback(2 * (rho - target))
-        gradient = (
-            grads["positions"]
-            + smoothing_pullback(grads["smoothing_lengths"])["positions"]
-        )
-
-    With several operations, add up their smoothing gradients first.
+        h, pullback = smudgy.diff.compute_smoothing(pc, 32, "isotropic")
+        gradient = pullback(2 * (h - h.mean()) / h.size)["positions"]
 
     """
-    from ..backend.quadrants.smoothing_adjoint import hmat_vjp, hsml_vjp
-
     _check_supported(pc)
     structure = pc._resolve_structure(structure)
-    options = dict(
-        ratio_max=ratio_max, min_axis=min_axis, volume_preserving=volume_preserving
+    pc.compute_smoothing(
+        num_neighbors=num_neighbors,
+        structure=structure,
+        ratio_max=ratio_max,
+        min_axis=min_axis,
+        volume_preserving=volume_preserving,
     )
-    pc.compute_smoothing(num_neighbors=num_neighbors, structure=structure, **options)
-    covariant = structure == "covariant"
-    smoothing = (
-        pc.smoothing.smoothing_tensors if covariant else pc.smoothing.smoothing_lengths
-    )
-    shape, nn_inds, boxsize = smoothing.shape, pc.smoothing.nn_inds, pc.boxsize
-    positions = pc.decomposition.local_positions
-    if covariant:
-        weights = pc.decomposition.local_weights
-        if volume_preserving:
-            options["hsml"] = pc.smoothing.nn_dists[:, -1]
+    smoothing = getattr(pc.smoothing, _SMOOTHING[structure])
+    chain = smoothing_chain(pc, structure)
+    shape = smoothing.shape
 
     def pullback(cotangent):
-        cotangent = _cotangent(cotangent, shape, "smoothing")
-        if covariant:
-            grad_queries, grad_positions, grad_weights = hmat_vjp(
-                cotangent, positions, positions, weights, nn_inds, boxsize, **options
-            )
-            return {
-                "positions": grad_queries + grad_positions,
-                "weights": grad_weights,
-            }
-        grad_queries, grad_positions = hsml_vjp(
-            cotangent, positions, positions, nn_inds, boxsize
-        )
-        return {"positions": grad_queries + grad_positions}
+        return chain.pullback(_cotangent(cotangent, shape, "smoothing"))
 
     return smoothing, pullback

@@ -3,6 +3,7 @@
 import numpy as np
 
 from .. import execution
+from ._chain import smoothing_chain
 from ._common import (
     _SMOOTHING,
     _check_supported,
@@ -15,7 +16,15 @@ _DENSITY_EPS = 1e-8  # as in PointCloud._combined_volumes_and_h
 
 
 def interpolate(
-    pc, fields, query_positions=None, mode="field", structure=None, *, wrt=None
+    pc,
+    fields,
+    query_positions=None,
+    mode="field",
+    structure=None,
+    *,
+    wrt=None,
+    freeze_smoothing=False,
+    freeze_density=False,
 ):
     """Interpolate like :meth:`smudgy.PointCloud.interpolate`, with pullback.
 
@@ -30,10 +39,19 @@ def interpolate(
         See :meth:`smudgy.PointCloud.interpolate`.
     wrt : str or sequence of str, optional
         Inputs to differentiate with respect to: any of ``"positions"`` (of
-        the particles), ``"weights"``, ``"fields"``, ``"density"``,
-        ``"query_positions"`` (if given), and ``"smoothing_lengths"``
-        (isotropic) or ``"smoothing_tensors"`` (covariant). Default: all that
-        apply. ``"tophat"`` only allows weights, fields and density.
+        the particles), ``"weights"``, ``"fields"``, ``"query_positions"``
+        (if given), ``"density"`` (if frozen), and ``"smoothing_lengths"``
+        (isotropic) or ``"smoothing_tensors"`` (covariant), if frozen or
+        assigned by ``set_smoothing``. Default: all that apply. ``"tophat"``
+        only allows weights, fields and density.
+    freeze_smoothing : bool, default False
+        Gradients at fixed smoothing. By default, ``"positions"`` (and
+        ``"weights"``, for covariant smoothing) include the effect on smoothing
+        from ``compute_smoothing``.
+    freeze_density : bool, default False
+        Gradients at fixed densities. By default, ``"positions"``,
+        ``"weights"`` and the smoothing gradient include the effect on the
+        densities from ``compute_density``.
 
     Returns
     -------
@@ -48,10 +66,9 @@ def interpolate(
 
     Notes
     -----
-    All inputs count as independent: ``"positions"`` and ``"weights"`` are
-    the gradients at fixed density and smoothing. To include the density,
-    pass its gradient on to :func:`smudgy.diff.compute_density` (see below);
-    likewise for the smoothing and :func:`smudgy.diff.compute_smoothing`.
+    The gradients are total derivatives, including the densities and, if it was
+    computed from the particles, the smoothing. ``freeze_density=True`` and
+    ``freeze_smoothing=True`` leave these parts out.
     Without `query_positions` the particles are the query points, and
     ``"positions"`` includes that part.
 
@@ -62,16 +79,17 @@ def interpolate(
 
     Examples
     --------
-    Gradient with respect to the weights, including their effect on the
-    density::
+    ::
 
-        rho, density_pullback = smudgy.diff.compute_density(pc)
-        value, pullback = smudgy.diff.interpolate(pc, temperature, queries)
-        grads = pullback(2 * (value - target))
-        gradient = grads["weights"] + density_pullback(grads["density"])["weights"]
+        pc.compute_smoothing(num_neighbors=32, structure="isotropic")
+        pc.compute_density("wendland_c4", "isotropic")
+        value, pullback = smudgy.diff.interpolate(
+            pc, temperature, queries, structure="isotropic"
+        )
+        gradient = pullback(2 * (value - target))["positions"]
 
     """
-    from ..backend.quadrants.interpolation_adjoint import field_vjp
+    from ..backend.quadrants.interpolation_adjoint import density_vjp, field_vjp
 
     _check_supported(pc)
     if mode != "field":
@@ -81,8 +99,25 @@ def interpolate(
         raise ValueError("'query_positions' in 'wrt', but query_positions=None")
     structure = pc._resolve_structure(structure)
     inputs = pc._interpolation_inputs(fields, query_positions, mode, structure)
-    extra = ("density",) if at_particles else ("density", "query_positions")
-    wrt = _resolve_wrt(wrt, inputs["kernel_name"], True, structure, extra)
+    chain = None if freeze_smoothing else smoothing_chain(pc, structure)
+    if not freeze_density and wrt is not None and "density" in np.atleast_1d(wrt):
+        raise ValueError(
+            "'density' in 'wrt' needs freeze_density=True: the densities are computed "
+            "from the particles, so their gradient is part of theirs"
+        )
+    extra = [] if at_particles else ["query_positions"]
+    if freeze_density:
+        extra.append("density")
+    kernel_name = inputs["kernel_name"]
+    wrt = _resolve_wrt(wrt, kernel_name, True, structure, extra, chain)
+    smoothing_name = _SMOOTHING[structure]
+    chained = chain is not None and chain.needed(wrt)
+    needs_smoothing = chained or smoothing_name in wrt
+    through_density = not freeze_density and (
+        needs_smoothing or bool({"positions", "weights"} & {*wrt})
+    )
+    if through_density:
+        density_inputs = pc._density_inputs(kernel_name, structure)
 
     value = execution._dispatch("interpolate", backend=pc.backend, **inputs)
     shape = value.shape
@@ -91,8 +126,8 @@ def interpolate(
     _, sizes = pc._resolve_fields(fields)
     options = dict(
         with_positions="positions" in wrt,
-        with_smoothing=_SMOOTHING[structure] in wrt,
-        with_linear=bool({"weights", "fields", "density"} & {*wrt}),
+        with_smoothing=needs_smoothing,
+        with_linear=through_density or bool({"weights", "fields", "density"} & {*wrt}),
     )
 
     def pullback(cotangent):
@@ -109,9 +144,18 @@ def interpolate(
             "weights": grad_weights,
             "density": -grad_weights * volumes,
             "fields": grad_fields,
-            _SMOOTHING[structure]: grad_smoothing,
+            smoothing_name: grad_smoothing,
         }
+        if through_density:
+            queries, positions, weights, smoothing = density_vjp(
+                grads["density"], **density_inputs
+            )
+            grads["positions"] = grads["positions"] + queries + positions
+            grads["weights"] = grads["weights"] + weights
+            grads[smoothing_name] = grad_smoothing = grad_smoothing + smoothing
         grads = {name: grads[name].astype(np.float32, copy=False) for name in wrt}
+        if chained:
+            chain.add(grads, grad_smoothing)
         if "fields" in wrt:
             grads["fields"] = _split_fields(grads["fields"], fields, sizes)
         return grads

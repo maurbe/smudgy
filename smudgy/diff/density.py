@@ -1,9 +1,12 @@
 """Differentiable :meth:`smudgy.PointCloud.compute_density`."""
 
+from ._chain import smoothing_chain
 from ._common import _SMOOTHING, _check_supported, _cotangent, _resolve_wrt
 
 
-def compute_density(pc, kernel_name=None, structure=None, *, wrt=None):
+def compute_density(
+    pc, kernel_name=None, structure=None, *, wrt=None, freeze_smoothing=False
+):
     """Compute densities like :meth:`smudgy.PointCloud.compute_density`, with pullback.
 
     So far on a single rank, with the ``"quadrants"`` backend.
@@ -18,8 +21,13 @@ def compute_density(pc, kernel_name=None, structure=None, *, wrt=None):
     wrt : str or sequence of str, optional
         Inputs to differentiate with respect to: any of ``"positions"``,
         ``"weights"``, and ``"smoothing_lengths"`` (isotropic) or
-        ``"smoothing_tensors"`` (covariant). Default: all that apply.
-        ``"tophat"`` only allows ``"weights"``.
+        ``"smoothing_tensors"`` (covariant); the last two only if they are
+        independent inputs, i.e. frozen or assigned by ``set_smoothing``.
+        Default: all that apply. ``"tophat"`` only allows ``"weights"``.
+    freeze_smoothing : bool, default False
+        Gradients at fixed smoothing. By default, ``"positions"`` (and
+        ``"weights"``, for covariant smoothing) include the effect on smoothing
+        from ``compute_smoothing``.
 
     Returns
     -------
@@ -34,11 +42,9 @@ def compute_density(pc, kernel_name=None, structure=None, *, wrt=None):
 
     Notes
     -----
-    Positions and smoothing count as independent inputs, i.e. ``"positions"``
-    is the gradient at fixed smoothing. After ``compute_smoothing`` the
-    smoothing follows the positions, and that part of the total derivative is
-    missing here, although it can be as large as this one: add it with
-    :func:`smudgy.diff.compute_smoothing`.
+    The gradients are total derivatives, including the smoothing if it was
+    computed from the particles; ``freeze_smoothing=True`` leaves that part
+    out. See :func:`smudgy.diff.compute_smoothing` for its limits.
 
     ``"smoothing_tensors"`` is the symmetric gradient with respect to H, as in
     :func:`smudgy.diff.deposit`. The neighbour indices are constants.
@@ -49,7 +55,7 @@ def compute_density(pc, kernel_name=None, structure=None, *, wrt=None):
 
         pc.compute_smoothing(num_neighbors=32, structure="isotropic")
         rho, pullback = smudgy.diff.compute_density(pc, "wendland_c4", "isotropic")
-        gradient = pullback(2 * (rho - target))["weights"]
+        gradient = pullback(2 * (rho - target))["positions"]
 
     """
     from ..backend.quadrants.interpolation_adjoint import density_vjp
@@ -57,7 +63,8 @@ def compute_density(pc, kernel_name=None, structure=None, *, wrt=None):
     _check_supported(pc)
     inputs = pc._density_inputs(kernel_name, structure)
     kernel_name, structure = inputs["kernel_name"], inputs["structure"]
-    wrt = _resolve_wrt(wrt, kernel_name, None, structure)
+    chain = None if freeze_smoothing else smoothing_chain(pc, structure)
+    wrt = _resolve_wrt(wrt, kernel_name, None, structure, chain=chain)
     pc.compute_density(kernel_name, structure)
     density = getattr(pc.smoothing, f"density_{structure}")
     smoothing_only = not {"positions", "weights"} & {*wrt}
@@ -74,6 +81,9 @@ def compute_density(pc, kernel_name=None, structure=None, *, wrt=None):
             "weights": grad_weights,
             _SMOOTHING[structure]: grad_smoothing,
         }
-        return {name: grads[name] for name in wrt}
+        grads = {name: grads[name] for name in wrt}
+        if chain is not None and chain.needed(wrt):
+            chain.add(grads, grad_smoothing)
+        return grads
 
     return density, pullback

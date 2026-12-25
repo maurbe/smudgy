@@ -14,6 +14,7 @@ from smudgy.diff.testing import directional_derivative
 
 BOX = np.array([1.0, 1.5, 0.8])
 KERNELS = [name for name in SPHERICAL if name != "tophat"]
+FROZEN = dict(freeze_smoothing=True, freeze_density=True)
 SMOOTHING = {"isotropic": "smoothing_lengths", "covariant": "smoothing_tensors"}
 
 
@@ -101,7 +102,7 @@ def test_finite_differences(structure, dim, at_particles):
     """The public function against the package's own forward pass."""
     rng, pc, f, queries = _cloud(dim, structure, 1000, 32)
     queries = None if at_particles else queries
-    value, pullback = smudgy.diff.interpolate(pc, f, queries, structure=structure)
+    value, pullback = smudgy.diff.interpolate(pc, f, queries, structure=structure, **FROZEN)
     np.testing.assert_array_equal(value, pc.interpolate(f, queries, structure=structure))
     cot = rng.normal(size=value.shape)
     grads = pullback(cot)
@@ -150,8 +151,10 @@ def test_finite_differences(structure, dim, at_particles):
 def test_chain_with_density(structure):
     """Weights and positions through value and density, at fixed smoothing."""
     rng, pc, f, queries = _cloud(3, structure, 1000, 32)
-    _, density_pullback = smudgy.diff.compute_density(pc, "wendland_c4", structure)
-    value, pullback = smudgy.diff.interpolate(pc, f, queries, structure=structure)
+    _, density_pullback = smudgy.diff.compute_density(
+        pc, "wendland_c4", structure, freeze_smoothing=True
+    )
+    value, pullback = smudgy.diff.interpolate(pc, f, queries, structure=structure, **FROZEN)
     cot = rng.normal(size=value.shape)
     grads = pullback(cot)
     through_density = density_pullback(grads["density"])
@@ -189,7 +192,7 @@ def test_identities(structure):
     """Adjoint of a linear map, translation invariance, finite at r = 0."""
     rng, pc, f, queries = _cloud(3, structure, 600, 24)
     queries[:50] = pc.positions[:50]
-    value, pullback = smudgy.diff.interpolate(pc, f, queries, structure=structure)
+    value, pullback = smudgy.diff.interpolate(pc, f, queries, structure=structure, **FROZEN)
     cot = rng.normal(size=value.shape)
     grads = pullback(cot)
     assert all(np.all(np.isfinite(g)) for g in grads.values())
@@ -204,11 +207,11 @@ def test_identities(structure):
 def test_wrt_subsets(structure):
     """Skipping gradients does not change the others."""
     rng, pc, f, queries = _cloud(3, structure, 300, 16)
-    value, pullback = smudgy.diff.interpolate(pc, f, queries, structure=structure)
+    value, pullback = smudgy.diff.interpolate(pc, f, queries, structure=structure, **FROZEN)
     cot = rng.normal(size=value.shape)
     full = pullback(cot)
     for wrt in [*full, *itertools.combinations(full, 2)]:
-        only = smudgy.diff.interpolate(pc, f, queries, structure=structure, wrt=wrt)[1](cot)
+        only = smudgy.diff.interpolate(pc, f, queries, structure=structure, **FROZEN, wrt=wrt)[1](cot)
         assert tuple(only) == ((wrt,) if isinstance(wrt, str) else wrt)
         for name, grad in only.items():
             atol = 1e-5 * np.abs(full[name]).max()
@@ -218,22 +221,22 @@ def test_wrt_subsets(structure):
 def test_fields_structure_and_errors():
     rng, pc, f, queries = _cloud(3, "isotropic", 300, 16)
     pc.add_fields("temperature", f[:, 0])
-    value, pullback = smudgy.diff.interpolate(pc, ["temperature", f], structure="isotropic")
+    value, pullback = smudgy.diff.interpolate(pc, ["temperature", f], structure="isotropic", **FROZEN)
     parts = pullback(np.ones(value.shape))["fields"]
     assert [p.shape for p in parts] == [(300, 1), (300, 2)]
-    value, pullback = smudgy.diff.interpolate(pc, f[:, 0], structure="isotropic")
+    value, pullback = smudgy.diff.interpolate(pc, f[:, 0], structure="isotropic", **FROZEN)
     assert pullback(np.ones(value.shape))["fields"].shape == (300,)
     with pytest.raises(ValueError, match="must have shape"):
         pullback(np.ones(300))
     with pytest.raises(NotImplementedError, match="mode='field'"):
-        smudgy.diff.interpolate(pc, f, mode="gradient", structure="isotropic")
+        smudgy.diff.interpolate(pc, f, mode="gradient", structure="isotropic", **FROZEN)
     with pytest.raises(ValueError, match="query_positions=None"):
-        smudgy.diff.interpolate(pc, f, structure="isotropic", wrt="query_positions")
+        smudgy.diff.interpolate(pc, f, structure="isotropic", **FROZEN, wrt="query_positions")
     with pytest.raises(ValueError, match="unknown 'wrt'"):
         smudgy.diff.compute_density(pc, "wendland_c4", "isotropic", wrt="density")
     pc.compute_density("tophat", "isotropic")
     with pytest.raises(ValueError, match="no useful gradient"):
-        smudgy.diff.interpolate(pc, f, queries, structure="isotropic")
+        smudgy.diff.interpolate(pc, f, queries, structure="isotropic", **FROZEN)
     wrt = ("weights", "fields", "density")
-    _, pullback = smudgy.diff.interpolate(pc, f, queries, structure="isotropic", wrt=wrt)
+    _, pullback = smudgy.diff.interpolate(pc, f, queries, structure="isotropic", **FROZEN, wrt=wrt)
     assert tuple(pullback(np.ones((225, 2)))) == wrt

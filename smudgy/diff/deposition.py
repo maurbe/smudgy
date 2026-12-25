@@ -6,6 +6,7 @@ import numpy as np
 
 from .. import execution
 from ..backend._common import plane_basis
+from ._chain import smoothing_chain
 from ._common import (
     _SMOOTHING,
     _check_supported,
@@ -73,6 +74,7 @@ def deposit(
     eta_crit=4.0,
     return_weights=False,
     wrt=None,
+    freeze_smoothing=False,
 ):
     """Deposit like :meth:`smudgy.PointCloud.deposit` and return its pullback.
 
@@ -89,9 +91,14 @@ def deposit(
     wrt : str or sequence of str, optional
         Inputs to differentiate with respect to: any of ``"positions"``,
         ``"weights"``, ``"fields"`` (if given), ``"smoothing_lengths"``
-        (isotropic, separable) and ``"smoothing_tensors"`` (covariant).
-        Default: all that apply. ``"ngp"`` and the isotropic and covariant
+        (isotropic, separable) and ``"smoothing_tensors"`` (covariant); the
+        last two only if they are independent inputs, i.e. frozen or assigned
+        by ``set_smoothing``. Default: all that apply. ``"ngp"`` and the isotropic and covariant
         ``"tophat"`` only allow ``"weights"`` and ``"fields"``.
+    freeze_smoothing : bool, default False
+        Gradients at fixed smoothing. By default, ``"positions"`` (and
+        ``"weights"``, for covariant smoothing) include the effect on smoothing
+        from ``compute_smoothing``.
 
     Returns
     -------
@@ -109,9 +116,10 @@ def deposit(
 
     Notes
     -----
-    Adaptive deposition: positions and smoothing count as independent inputs,
-    i.e. ``"positions"`` is the gradient at fixed smoothing. For smoothing that
-    follows the particles, see :func:`smudgy.diff.compute_smoothing`.
+    Adaptive deposition: the gradients are total derivatives, including the
+    smoothing if it was computed from the particles; ``freeze_smoothing=True``
+    leaves that part out. See :func:`smudgy.diff.compute_smoothing` for its
+    limits.
 
     ``"smoothing_tensors"`` is the gradient with respect to H itself (semi-axes
     as eigenvalues), shape (N, D, D): the symmetric G with ``dL = sum_ab G_ab
@@ -166,7 +174,10 @@ def deposit(
     inputs = prepared.kwargs
     kernel_name, structure = inputs["kernel_name"], inputs["structure"]
     weights_only, average = prepared.weights_only, prepared.averaged
-    wrt = _resolve_wrt(wrt, kernel_name, not weights_only, structure)
+    chain = None if freeze_smoothing else smoothing_chain(pc, structure)
+    wrt = _resolve_wrt(wrt, kernel_name, not weights_only, structure, chain=chain)
+    chained = chain is not None and chain.needed(wrt)
+    needs_smoothing = chained or _SMOOTHING[structure] in wrt
 
     grids = execution._dispatch("deposit", backend=pc.backend, **inputs)
     fields_grid, weights_grid = grids
@@ -194,7 +205,7 @@ def deposit(
     if structure in ("isotropic", "covariant"):
         options["eta_crit"] = eta_crit
         sampled = adjoint.sampled_fraction(smoothing, boxsizes, grid_shape, **options)
-        if sampled and {"positions", _SMOOTHING[structure]} & {*wrt}:
+        if sampled and (needs_smoothing or "positions" in wrt):
             warnings.warn(
                 f"{100 * sampled:.2g}% of the particles have kernels narrower than "
                 f"eta_crit={eta_crit:g} cells: their gradients with respect to "
@@ -239,7 +250,7 @@ def deposit(
             grad_positions, grad_fields, grad_weights, grad_smoothing = (
                 adjoint.deposit_radial_vjp(*particles, smoothing, *rest, **options)
             )
-            if tensors is not None and "smoothing_tensors" in wrt:
+            if tensors is not None and needs_smoothing:
                 vecs, vals = smoothing
                 grad_smoothing = adjoint.project_2d_vjp(
                     tensors, grad_smoothing, vals, vecs, plane
@@ -251,9 +262,10 @@ def deposit(
             "fields": grad_fields,
             _SMOOTHING[structure]: grad_smoothing,
         }
-        grads = {
-            name: _expand(grads[name], prepared.index, n_particles) for name in wrt
-        }
+        index = prepared.index
+        grads = {name: _expand(grads[name], index, n_particles) for name in wrt}
+        if chained:
+            chain.add(grads, _expand(grad_smoothing, index, n_particles))
         if "fields" in wrt:
             grads["fields"] = _split_fields(
                 grads["fields"], fields, prepared.fields_sizes

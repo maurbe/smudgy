@@ -131,7 +131,9 @@ def test_total_density_derivative_float64(dim, volume_preserving):
     pc = smudgy.PointCloud(x, m, boxsize=box, verbose=False)
     H, smoothing_pullback = smudgy.diff.compute_smoothing(pc, 32, "covariant", **options)
     np.testing.assert_array_equal(H, pc.smoothing.smoothing_tensors)
-    _, pullback = smudgy.diff.compute_density(pc, "wendland_c4", "covariant")
+    _, pullback = smudgy.diff.compute_density(
+        pc, "wendland_c4", "covariant", freeze_smoothing=True
+    )
     grads = pullback(cot)
     through_h = smoothing_pullback(grads["smoothing_tensors"])
     spec, kernel = SPHERICAL["wendland_c4"], get_kernel("wendland_c4", dim)

@@ -97,7 +97,9 @@ def test_finite_differences(structure, dim):
     """The public function against the package's own forward pass."""
     rng, pc = _cloud(dim, structure, n=1000, k=32)
     inputs = pc._density_inputs("wendland_c4", structure)
-    rho, pullback = smudgy.diff.compute_density(pc, "wendland_c4", structure)
+    rho, pullback = smudgy.diff.compute_density(
+        pc, "wendland_c4", structure, freeze_smoothing=True
+    )
     np.testing.assert_array_equal(rho, pc.get(f"density_{structure}"))
     cot = rng.normal(size=1000) / rho
     grads = pullback(cot)
@@ -132,7 +134,9 @@ def test_identities(structure):
     """Linear in the weights, invariant under translations, finite at r = 0."""
     rng, pc = _cloud(3, structure, n=600, k=24)
     pc.positions[1] = pc.positions[0]  # coincident pair
-    rho, pullback = smudgy.diff.compute_density(pc, "wendland_c4", structure)
+    rho, pullback = smudgy.diff.compute_density(
+        pc, "wendland_c4", structure, freeze_smoothing=True
+    )
     cot = rng.normal(size=600)
     grads = pullback(cot)
     assert all(np.all(np.isfinite(g)) for g in grads.values())
@@ -145,9 +149,11 @@ def test_identities(structure):
 
 def test_wrt_and_errors():
     _, pc = _cloud(3, "isotropic", n=200, k=16)
-    full = smudgy.diff.compute_density(pc, "wendland_c4", "isotropic")[1](np.ones(200))
+    full = smudgy.diff.compute_density(
+        pc, "wendland_c4", "isotropic", freeze_smoothing=True
+    )[1](np.ones(200))
     _, pullback = smudgy.diff.compute_density(
-        pc, "wendland_c4", "isotropic", wrt="smoothing_lengths"
+        pc, "wendland_c4", "isotropic", wrt="smoothing_lengths", freeze_smoothing=True
     )
     only = pullback(np.ones(200))
     assert list(only) == ["smoothing_lengths"]

@@ -2,7 +2,7 @@
 
 Delete when §D is merged. Branch `dev_diff`, created from `dev-mpi-decomp` @ 9a93354. Written 2026-12-25.
 Replaces the approach in TODO §D where the two differ (see "Changes to TODO §D").
-Status: decisions taken (section 6); steps 1-8, 10 and 11 done (2026-12-26), step 9 is optional; next: step 12 (automatic chaining, `freeze_smoothing`).
+Status: decisions taken (section 6); phases 0-3 done (2026-12-26) except the optional step 9; next: phase 4 (performance), step 13.
 
 ## 1. Summary
 
@@ -150,8 +150,7 @@ One commit per step. Each step: full test suite, golden snapshot unchanged, fini
 9. Optional: `gradient`, `divergence`, `curl` (needs W'' for every kernel).
 
 **Phase 3: smoothing**
-10. **Done** (`smudgy.diff.compute_smoothing`, also for separable). Isotropic h → x, chained by hand until step 12: pass the
-    `smoothing_lengths` gradient of any operation to its pullback and add. 18 ms for 2e5 particles (`compute_smoothing`: 420 ms).
+10. **Done** (`smudgy.diff.compute_smoothing`, also for separable). Isotropic h → x, chained automatically since step 12. 18 ms for 2e5 particles (`compute_smoothing`: 420 ms).
     h has a kink where the last neighbour changes, so finite differences only agree if the step causes no change: error 3-6 % with 17-29 %
     changed, 2e-7 with none (float64).
 11. **Done** (same function). Covariant H → x, m, incl. `ratio_max`, `min_axis`, `volume_preserving` and equal eigenvalues. Backward /
@@ -159,7 +158,10 @@ One commit per step. Each step: full test suite, golden snapshot unchanged, fini
     Jumps of H measured (recovering 1500 displaced particles from their 2D map): a third of the steps increase the loss (isotropic: 0-3 %),
     final squared residual 2-8 times that of isotropic, but still ~1500 times below the start. So no taper for now (D4).
     In these optimisations (Adam) the frozen gradient did as well as the full one; the full one is needed where its value counts.
-12. Chain everything; `freeze_smoothing`.
+12. **Done.** `deposit`, `compute_density` and `interpolate` return total derivatives by default; `freeze_smoothing=True` (and
+    `freeze_density=True` for `interpolate`) return the parts at fixed smoothing (density), plus the gradient with respect to it. A
+    chained quantity is never returned as well, so nothing can be counted twice. Smoothing assigned by `set_smoothing` is an
+    independent input (`SmoothingInfo.origin` remembers what a computed one came from).
 
 **Phase 4: performance**
 13. Keep arrays on the device between forward and backward (now: numpy in, numpy out on every call).

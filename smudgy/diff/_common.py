@@ -20,11 +20,12 @@ def _check_supported(pc):
         raise NotImplementedError("smudgy.diff does not support several MPI ranks yet")
 
 
-def _resolve_wrt(wrt, kernel_name, has_fields, structure, extra=()):
+def _resolve_wrt(wrt, kernel_name, has_fields, structure, extra=(), chain=None):
     """Return the validated tuple of the inputs to differentiate with respect to.
 
     `has_fields` is None for operations that take no fields; `extra` names
-    further inputs of the operation.
+    further inputs of the operation. With a `chain` (from
+    :func:`._chain.smoothing_chain`) the smoothing is no independent input.
     """
     smoothing = _SMOOTHING[structure]
     if wrt is None:
@@ -33,7 +34,7 @@ def _resolve_wrt(wrt, kernel_name, has_fields, structure, extra=()):
             "weights",
             "fields" if has_fields else None,
             *extra,
-            smoothing,
+            smoothing if chain is None else None,
         )
         wrt = [name for name in candidates if name is not None]
     wrt = (wrt,) if isinstance(wrt, str) else tuple(wrt)
@@ -50,15 +51,24 @@ def _resolve_wrt(wrt, kernel_name, has_fields, structure, extra=()):
             needed = [k for k, v in _SMOOTHING.items() if v == name]
             adaptive = "adaptive=True and " if structure is None else ""
             raise ValueError(f"{name!r} in 'wrt' needs {adaptive}structure in {needed}")
+    if chain is not None and smoothing in wrt:
+        raise ValueError(
+            f"{smoothing!r} in 'wrt' needs freeze_smoothing=True: the smoothing was "
+            "computed from the particles, so its gradient is part of theirs"
+        )
     # the separable tophat is integrated exactly over the cells: no steps
     stepwise = kernel_name == "ngp" or (
         kernel_name == "tophat" and structure != "separable"
     )
-    if stepwise and {"positions", "query_positions", smoothing} & {*wrt}:
+    through_smoothing = chain.inputs if chain is not None else ()
+    if stepwise and {"positions", "query_positions", smoothing, *through_smoothing} & {
+        *wrt
+    }:
         raise ValueError(
             f"{kernel_name!r} has no useful gradient with respect to positions and "
             "smoothing (zero almost everywhere): use a smoother kernel, or "
-            "only the other inputs in 'wrt'"
+            "only other inputs in 'wrt' (weights also change covariant "
+            "smoothing, unless freeze_smoothing=True)"
         )
     return wrt
 

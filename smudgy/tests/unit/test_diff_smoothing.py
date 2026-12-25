@@ -71,21 +71,26 @@ def _run(x, m, f, queries, operation):
 
 def _total_gradient(x, m, f, queries, operation, cot):
     """Gradient of sum(cot * value), chained through smoothing and density."""
+    frozen = dict(freeze_smoothing=True)
     pc = smudgy.PointCloud(x, m, boxsize=BOX, verbose=False)
     structure = operation if operation in ("separable", "covariant") else "isotropic"
     _, smoothing_pullback = smudgy.diff.compute_smoothing(pc, 32, structure)
     if operation in ("deposit", "separable", "covariant"):
         kernel = "tsc" if operation == "separable" else "wendland_c4"
         _, pullback = smudgy.diff.deposit(
-            pc, f, False, GRID, kernel_name=kernel, structure=structure
+            pc, f, False, GRID, kernel_name=kernel, structure=structure, **frozen
         )
         parts = [pullback(cot)]
     else:
-        _, density_pullback = smudgy.diff.compute_density(pc, "wendland_c4", structure)
+        _, density_pullback = smudgy.diff.compute_density(
+            pc, "wendland_c4", structure, **frozen
+        )
         if operation == "density":
             parts = [density_pullback(cot)]
         else:
-            _, pullback = smudgy.diff.interpolate(pc, f, queries, structure=structure)
+            _, pullback = smudgy.diff.interpolate(
+                pc, f, queries, structure=structure, freeze_density=True, **frozen
+            )
             grads = pullback(cot)
             parts = [grads, density_pullback(grads["density"])]
     fixed = sum(p["positions"] for p in parts)
@@ -155,7 +160,9 @@ def test_total_density_derivative_float64(dim):
     box = BOX[:dim]
     pc = smudgy.PointCloud(x, m, boxsize=box, verbose=False)
     _, smoothing_pullback = smudgy.diff.compute_smoothing(pc, 32, "isotropic")
-    _, pullback = smudgy.diff.compute_density(pc, "wendland_c4", "isotropic")
+    _, pullback = smudgy.diff.compute_density(
+        pc, "wendland_c4", "isotropic", freeze_smoothing=True
+    )
     grads = pullback(cot)
     total = grads["positions"] + smoothing_pullback(grads["smoothing_lengths"])["positions"]
     spec, kernel = SPHERICAL["wendland_c4"], get_kernel("wendland_c4", dim)

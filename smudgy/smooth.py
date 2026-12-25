@@ -5,6 +5,27 @@ from dataclasses import dataclass, field
 import numpy as np
 
 
+@dataclass(frozen=True)
+class SmoothingOrigin:
+    """Inputs of a smoothing computation, needed for its derivatives.
+
+    Parameters
+    ----------
+    results : tuple of np.ndarray
+        The computed arrays. If the current ones are others, they were
+        replaced and this origin does not apply to them.
+    nn_inds, nn_dists : np.ndarray
+        The neighbour lists that were used.
+    tensor_options : dict
+        Options of the smoothing tensors.
+    """
+
+    results: tuple
+    nn_inds: np.ndarray
+    nn_dists: np.ndarray
+    tensor_options: dict
+
+
 @dataclass
 class SmoothingInfo:
     """Smoothing information of a point cloud (``PointCloud.smoothing``).
@@ -46,6 +67,9 @@ class SmoothingInfo:
         Positions of the ghost particles referenced by ``nn_inds``.
     ghost_weights : np.ndarray
         Weights of the ghost particles referenced by ``nn_inds``.
+    origin : dict
+        What ``"smoothing_lengths"`` and ``"smoothing_tensors"`` were computed
+        from, as :class:`SmoothingOrigin`; no entry for assigned values.
     """
 
     num_neighbors: int = None
@@ -65,3 +89,4 @@ class SmoothingInfo:
     density_covariant: np.ndarray = None
     ghost_positions: np.ndarray = None
     ghost_weights: np.ndarray = None
+    origin: dict = field(default_factory=dict)

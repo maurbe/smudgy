@@ -37,7 +37,7 @@ from .decomposition import (
     route_query_positions,
 )
 from .ghosts import GhostInfo, exchange_ghosts, push_to_ghosts
-from .smooth import SmoothingInfo
+from .smooth import SmoothingInfo, SmoothingOrigin
 
 Structure = Literal["separable", "isotropic", "covariant"]
 InterpolationMode = Literal["field", "gradient", "divergence", "curl"]
@@ -967,6 +967,23 @@ class PointCloud:
             nn_inds_local,
             nn_dists_local,
         )
+        covariant = structure_temp == "covariant"
+        self.smoothing.origin[
+            "smoothing_tensors" if covariant else "smoothing_lengths"
+        ] = SmoothingOrigin(
+            results=(
+                (
+                    smoothing_tensors,
+                    smoothing_tensors_eigvals,
+                    smoothing_tensors_eigvecs,
+                )
+                if covariant
+                else (self.smoothing.smoothing_lengths,)
+            ),
+            nn_inds=nn_inds_local,
+            nn_dists=nn_dists_local,
+            tensor_options=dict(tensor_options),
+        )
         self.smoothing.num_neighbors = num_neighbors_temp
         # the ghost set nn_inds refers to (not necessarily self.ghosts)
         self.smoothing.ghost_positions = ghost_info.ghost_positions
@@ -1371,6 +1388,11 @@ class PointCloud:
                 smoothing_tensors_eigvecs = _fix_eigvec_sign(vecs[:, :, ::-1])
 
         self.smoothing.at_particles = True
+        # assigned values were not computed from the particles
+        self.smoothing.origin.pop(
+            "smoothing_tensors" if structure == "covariant" else "smoothing_lengths",
+            None,
+        )
         self._reset_densities()
 
         if smoothing_tensors_eigvals is not None:
