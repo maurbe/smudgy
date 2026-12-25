@@ -2,7 +2,7 @@
 
 Delete when §D is merged. Branch `dev_diff`, created from `dev-mpi-decomp` @ 9a93354. Written 2026-12-25.
 Replaces the approach in TODO §D where the two differ (see "Changes to TODO §D").
-Status: decisions taken (section 6); phases 0-3 done (2026-12-26) except the optional step 9; next: phase 4 (performance), step 13.
+Status: decisions taken (section 6); phases 0-3 and step 14 done (2026-12-26), step 9 is optional; next: step 13 (device arrays) or phase 5 (MPI).
 
 ## 1. Summary
 
@@ -141,12 +141,12 @@ One commit per step. Each step: full test suite, golden snapshot unchanged, fini
 
 **Phase 2: density and interpolation**
 7. **Done** (`smudgy.diff.compute_density`). Density: x, m, h/H. Backward / forward time (2e5 particles, K = 32): Metal 2.2 isotropic, 1.8
-   covariant; CPU 7.6 and 12 (72 and 85 ms), nearly all of it atomic adds to the neighbours; the h/H gradient alone needs none (7 and 12 ms).
-   Step 14: a transposed neighbour list would avoid them. At fixed h the position gradient is far from the total one (isotropic, K = 32,
+   covariant; CPU 7.6 and 12 (72 and 85 ms), for particles in random order, nearly all of it the scatter to the neighbours (step 14); the h/H gradient alone needs none (7 and 12 ms).
+   At fixed h the position gradient is far from the total one (isotropic, K = 32,
    random particles: correlation 0.81), so phase 3 matters for densities.
 8. **Done** (`smudgy.diff.interpolate`, `mode="field"`). x, queries, m, f, ρ, h/H; pass the ρ gradient on to the pullback of
    `compute_density` to include the density. Backward / forward time (2e5 particles, K = 32): Metal 2.2 isotropic, 3.2 covariant;
-   CPU 7.8 and 8.3 (97 and 146 ms), atomics as in step 7; the query gradient alone needs none (17 and 27 ms).
+   CPU 7.8 and 8.3 (97 and 146 ms), random order as in step 7; the query gradient alone needs none (17 and 27 ms).
 9. Optional: `gradient`, `divergence`, `curl` (needs W'' for every kernel).
 
 **Phase 3: smoothing**
@@ -154,7 +154,7 @@ One commit per step. Each step: full test suite, golden snapshot unchanged, fini
     h has a kink where the last neighbour changes, so finite differences only agree if the step causes no change: error 3-6 % with 17-29 %
     changed, 2e-7 with none (float64).
 11. **Done** (same function). Covariant H → x, m, incl. `ratio_max`, `min_axis`, `volume_preserving` and equal eigenvalues. Backward /
-    forward time without the search (2e5 particles, K = 32): 1.4 Metal, 5.6 CPU (86 ms, atomics; the search takes 700 ms).
+    forward time without the search (2e5 particles, K = 32): 1.4 Metal, 5.6 CPU (86 ms, random order; the search takes 700 ms).
     Jumps of H measured (recovering 1500 displaced particles from their 2D map): a third of the steps increase the loss (isotropic: 0-3 %),
     final squared residual 2-8 times that of isotropic, but still ~1500 times below the start. So no taper for now (D4).
     In these optimisations (Adam) the frozen gradient did as well as the full one; the full one is needed where its value counts.
@@ -165,7 +165,26 @@ One commit per step. Each step: full test suite, golden snapshot unchanged, fini
 
 **Phase 4: performance**
 13. Keep arrays on the device between forward and backward (now: numpy in, numpy out on every call).
-14. Benchmarks. Target: backward ≤ 3× forward.
+14. **CPU speed done, benchmarks below.** Target: backward ≤ 3× forward. The cost in density, interpolation and H is cache misses from
+    a random particle order, not the atomics as first assumed: sorting the particles once along the Hilbert curve makes
+    it 2.6-4.4 times faster (documented in `smudgy.diff`). A transposed neighbour list, tried instead, gains nothing for sorted
+    particles, and building it costs most of its gain for unsorted ones. h → x and the projected H moved from numpy to kernels.
+
+    Backward / forward, 2e5 particles, K = 32, random → sorted order:
+
+    | | CPU | Metal |
+    | --- | --- | --- |
+    | isotropic smoothing + density | 6.8 → 2.2 | 2.1 → 2.6 |
+    | covariant smoothing + density | 7.4 → 3.1 | 1.6 → 1.1 |
+    | isotropic interpolation (frozen) | 7.9 → 2.4 | 2.3 → 2.0 |
+    | covariant interpolation (frozen) | 8.0 → 3.2 | 3.1 → 2.6 |
+    | covariant density alone (H fixed) | 12-13 → 4.4-6.2 | 1.9 → 1.6 |
+    | deposit, 3D and projected | 0.9-2.0 | 1.1-2.5 |
+
+    The times leave out the neighbour search. Target met for sorted particles, except on CPU: covariant 3.1-3.2, and the covariant
+    density alone, whose forward pass takes only 3-6 ms.
+
+    Open: the sampled branch (`eta < eta_crit`), 4.5 on Metal.
 
 **Phase 5: MPI**
 15. Ghost and grid-sum adjoints; gradients in the local particle order (`gather_particles` gives the original order).

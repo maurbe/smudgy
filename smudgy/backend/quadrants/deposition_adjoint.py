@@ -1026,6 +1026,32 @@ def deposit_radial_vjp(
     return grad_positions, grad_fields, grad_weights, grad_smoothing
 
 
+@qd.kernel
+def _project_2d_adjoint(
+    basis: qd.types.ndarray(dtype=qd.f32, ndim=2),  # (2, 3), rows e_1 and e_2
+    h_tensor: qd.types.ndarray(dtype=qd.f32, ndim=3),  # (N, 3, 3)
+    cotangent: qd.types.ndarray(dtype=qd.f32, ndim=3),  # (N, 2, 2)
+    eigvals: qd.types.ndarray(dtype=qd.f32, ndim=2),  # (N, 2)
+    eigvecs: qd.types.ndarray(dtype=qd.f32, ndim=3),  # (N, 2, 2)
+    grad: qd.types.ndarray(dtype=qd.f32, ndim=3),  # (N, 3, 3), output
+):
+    P = qd.Matrix([[basis[a, b] for b in range(3)] for a in range(2)])
+    for n in range(h_tensor.shape[0]):
+        H = qd.Matrix([[h_tensor[n, a, b] for b in range(3)] for a in range(3)])
+        V = qd.Matrix([[eigvecs[n, a, b] for b in range(2)] for a in range(2)])
+        G = qd.Matrix([[cotangent[n, a, b] for b in range(2)] for a in range(2)])
+        G = V.transpose() @ G @ V
+        for a in qd.static(range(2)):
+            for b in qd.static(range(2)):
+                total = eigvals[n, a] + eigvals[n, b]
+                G[a, b] = G[a, b] / total if total > 0.0 else 0.0
+        B = V.transpose() @ P
+        AH = B.transpose() @ G @ B @ H
+        for a in qd.static(range(3)):
+            for b in qd.static(range(3)):
+                grad[n, a, b] = AH[a, b] + AH[b, a]
+
+
 def project_2d_vjp(h_tensor, cot_h2d, eigvals, eigvecs, plane):
     """Adjoint of :func:`.tensor_utils.project_2d` with respect to H.
 
@@ -1050,10 +1076,15 @@ def project_2d_vjp(h_tensor, cot_h2d, eigvals, eigvecs, plane):
         Symmetric gradient with respect to `h_tensor`, float32, (N, 3, 3).
 
     """
-    P = plane_basis(plane)
-    G = np.einsum("nca,ncd,ndb->nab", eigvecs, cot_h2d, eigvecs, dtype=np.float64)
-    sums = eigvals[:, :, None] + eigvals[:, None, :]
-    G = np.divide(G, sums, out=np.zeros_like(G), where=sums > 0)
-    B = eigvecs.transpose(0, 2, 1) @ P  # V^T P
-    AH = np.einsum("nca,ncd,ndb->nab", B, G, B, optimize=True) @ h_tensor
-    return (AH + AH.transpose(0, 2, 1)).astype(np.float32)
+    h_tensor = as_f32(h_tensor)
+    grad = np.zeros(h_tensor.shape, dtype=np.float32)
+    if len(grad):
+        _project_2d_adjoint(
+            as_f32(plane_basis(plane)),
+            h_tensor,
+            as_f32(cot_h2d),
+            as_f32(eigvals),
+            as_f32(eigvecs),
+            grad,
+        )
+    return grad

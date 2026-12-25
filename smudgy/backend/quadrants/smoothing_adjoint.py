@@ -9,6 +9,30 @@ from .linalg import sym_eig_descending
 from .smoothing import _neighbor_offset
 
 
+@qd.kernel
+def _hsml_adjoint(
+    query_positions: qd.types.ndarray(dtype=qd.f32, ndim=2),  # (N, D)
+    positions: qd.types.ndarray(dtype=qd.f32, ndim=2),  # (Nc, D)
+    nn_inds: qd.types.ndarray(dtype=qd.i32, ndim=2),  # (N, K)
+    boxsize: qd.types.ndarray(dtype=qd.f32, ndim=1),
+    periodic: qd.template(),
+    dim: qd.template(),
+    cotangent: qd.types.ndarray(dtype=qd.f32, ndim=1),  # (N,)
+    grad_queries: qd.types.ndarray(dtype=qd.f32, ndim=2),  # (N, D), zeroed output
+    grad_positions: qd.types.ndarray(dtype=qd.f32, ndim=2),  # (Nc, D), zeroed output
+):
+    N, K = nn_inds.shape
+    for q in range(N):
+        j = nn_inds[q, K - 1]
+        d = _neighbor_offset(query_positions, q, positions, j, boxsize, dim, periodic)
+        distance = d.norm()
+        if distance > 0.0:
+            g = cotangent[q] / distance * d
+            for a in qd.static(range(dim)):
+                grad_queries[q, a] = -g[a]
+                grad_positions[j, a] += g[a]
+
+
 def hsml_vjp(cotangent, query_positions, positions, nn_inds, boxsize):
     """Adjoint of :func:`.smoothing.compute_hsml`, back to the positions.
 
@@ -33,22 +57,25 @@ def hsml_vjp(cotangent, query_positions, positions, nn_inds, boxsize):
         coincides with its last neighbour.
 
     """
-    dim = positions.shape[1]
+    n, dim = query_positions.shape
     box, periodic = normalize_boxsize(boxsize, dim)
-    last = nn_inds[:, -1]
-    r = np.asarray(query_positions, np.float64) - positions[last]
-    if periodic:
-        r -= box * np.round(r / box)
-    distance = np.sqrt(np.einsum("na,na->n", r, r))
-    scale = np.zeros_like(distance)
-    np.divide(cotangent, distance, out=scale, where=distance > 0)
-    grad_queries = scale[:, None] * r
-    grad_positions = np.empty(positions.shape, np.float32)
-    for a in range(dim):
-        grad_positions[:, a] = -np.bincount(
-            last, weights=grad_queries[:, a], minlength=len(positions)
+    nn_inds = as_i32(nn_inds)
+    check_index_limits(nn_inds=nn_inds)
+    grad_queries = np.zeros((n, dim), dtype=np.float32)
+    grad_positions = np.zeros(positions.shape, dtype=np.float32)
+    if n:
+        _hsml_adjoint(
+            as_f32(query_positions),
+            as_f32(positions),
+            nn_inds,
+            box,
+            periodic,
+            dim,
+            as_f32(cotangent),
+            grad_queries,
+            grad_positions,
         )
-    return grad_queries.astype(np.float32), grad_positions
+    return grad_queries, grad_positions
 
 
 @qd.kernel
