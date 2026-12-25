@@ -2,7 +2,7 @@
 
 Delete when §D is merged. Branch `dev_diff`, created from `dev-mpi-decomp` @ 9a93354. Written 2026-12-25.
 Replaces the approach in TODO §D where the two differ (see "Changes to TODO §D").
-Status: decisions taken (section 6); steps 1-8 and 10 done (2026-12-25), step 9 is optional; next: step 11 (covariant H → x, m).
+Status: decisions taken (section 6); steps 1-8, 10 and 11 done (2026-12-26), step 9 is optional; next: step 12 (automatic chaining, `freeze_smoothing`).
 
 ## 1. Summary
 
@@ -154,8 +154,11 @@ One commit per step. Each step: full test suite, golden snapshot unchanged, fini
     `smoothing_lengths` gradient of any operation to its pullback and add. 18 ms for 2e5 particles (`compute_smoothing`: 420 ms).
     h has a kink where the last neighbour changes, so finite differences only agree if the step causes no change: error 3-6 % with 17-29 %
     changed, 2e-7 with none (float64).
-11. Covariant H → x, m, with the current H (D4: jumps accepted). Then measure how much the jumps disturb a real position
-    optimisation; if they do, offer the taper + `volume_preserving` as an option.
+11. **Done** (same function). Covariant H → x, m, incl. `ratio_max`, `min_axis`, `volume_preserving` and equal eigenvalues. Backward /
+    forward time without the search (2e5 particles, K = 32): 1.4 Metal, 5.6 CPU (86 ms, atomics; the search takes 700 ms).
+    Jumps of H measured (recovering 1500 displaced particles from their 2D map): a third of the steps increase the loss (isotropic: 0-3 %),
+    final squared residual 2-8 times that of isotropic, but still ~1500 times below the start. So no taper for now (D4).
+    In these optimisations (Adam) the frozen gradient did as well as the full one; the full one is needed where its value counts.
 12. Chain everything; `freeze_smoothing`.
 
 **Phase 4: performance**

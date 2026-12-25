@@ -53,6 +53,11 @@ def _run(x, m, f, queries, operation):
     if operation == "separable":
         pc.compute_smoothing(num_neighbors=32, structure="separable")
         return pc.deposit(f, False, GRID, kernel_name="tsc", structure="separable")
+    if operation == "covariant":
+        pc.compute_smoothing(num_neighbors=32, structure="covariant")
+        return pc.deposit(
+            f, False, GRID, kernel_name="wendland_c4", structure="covariant"
+        )
     pc.compute_smoothing(num_neighbors=32, structure="isotropic")
     if operation == "deposit":
         return pc.deposit(
@@ -67,9 +72,9 @@ def _run(x, m, f, queries, operation):
 def _total_gradient(x, m, f, queries, operation, cot):
     """Gradient of sum(cot * value), chained through smoothing and density."""
     pc = smudgy.PointCloud(x, m, boxsize=BOX, verbose=False)
-    structure = "separable" if operation == "separable" else "isotropic"
+    structure = operation if operation in ("separable", "covariant") else "isotropic"
     _, smoothing_pullback = smudgy.diff.compute_smoothing(pc, 32, structure)
-    if operation in ("deposit", "separable"):
+    if operation in ("deposit", "separable", "covariant"):
         kernel = "tsc" if operation == "separable" else "wendland_c4"
         _, pullback = smudgy.diff.deposit(
             pc, f, False, GRID, kernel_name=kernel, structure=structure
@@ -84,7 +89,8 @@ def _total_gradient(x, m, f, queries, operation, cot):
             grads = pullback(cot)
             parts = [grads, density_pullback(grads["density"])]
     fixed = sum(p["positions"] for p in parts)
-    h_gradient = sum(p["smoothing_lengths"] for p in parts)
+    name = "smoothing_tensors" if structure == "covariant" else "smoothing_lengths"
+    h_gradient = sum(p[name] for p in parts)
     return fixed, fixed + smoothing_pullback(h_gradient)["positions"]
 
 
@@ -113,7 +119,9 @@ def _swap_free_movers(x, queries, direction, step, n_tried=200):
     return movers
 
 
-@pytest.mark.parametrize("operation", ["deposit", "separable", "density", "interpolate"])
+@pytest.mark.parametrize(
+    "operation", ["deposit", "separable", "covariant", "density", "interpolate"]
+)
 def test_total_derivative(operation):
     """Chained gradient against the full pipeline, neighbour search included."""
     rng, x = _positions(3, 1500)
@@ -177,5 +185,5 @@ def test_coincident_particles_and_errors():
     np.testing.assert_allclose(grad.sum(axis=0), 0, atol=1e-5)  # translations
     with pytest.raises(ValueError, match="must have shape"):
         pullback(np.ones(3))
-    with pytest.raises(NotImplementedError, match="covariant"):
-        smudgy.diff.compute_smoothing(pc, 8, "covariant")
+    _, pullback = smudgy.diff.compute_smoothing(pc, 8, "covariant")
+    assert all(np.all(np.isfinite(g)) for g in pullback(np.ones((100, 3, 3))).values())
