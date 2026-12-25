@@ -110,7 +110,8 @@ def deposit(
     Notes
     -----
     Adaptive deposition: positions and smoothing count as independent inputs,
-    i.e. ``"positions"`` is the gradient at fixed smoothing.
+    i.e. ``"positions"`` is the gradient at fixed smoothing. For smoothing that
+    follows the particles, see :func:`smudgy.diff.compute_smoothing`.
 
     ``"smoothing_tensors"`` is the gradient with respect to H itself (semi-axes
     as eigenvalues), shape (N, D, D): the symmetric G with ``dL = sum_ab G_ab

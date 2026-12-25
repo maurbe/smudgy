@@ -2,7 +2,7 @@
 
 Delete when §D is merged. Branch `dev_diff`, created from `dev-mpi-decomp` @ 9a93354. Written 2026-12-25.
 Replaces the approach in TODO §D where the two differ (see "Changes to TODO §D").
-Status: decisions taken (section 6); phases 0-2 done (steps 1-8, 2026-12-25) except the optional step 9; next: phase 3, step 10 (isotropic h → x).
+Status: decisions taken (section 6); steps 1-8 and 10 done (2026-12-25), step 9 is optional; next: step 11 (covariant H → x, m).
 
 ## 1. Summary
 
@@ -150,8 +150,12 @@ One commit per step. Each step: full test suite, golden snapshot unchanged, fini
 9. Optional: `gradient`, `divergence`, `curl` (needs W'' for every kernel).
 
 **Phase 3: smoothing**
-10. Isotropic h → x.
-11. Covariant H → x, m. Includes D4.
+10. **Done** (`smudgy.diff.compute_smoothing`, also for separable). Isotropic h → x, chained by hand until step 12: pass the
+    `smoothing_lengths` gradient of any operation to its pullback and add. 18 ms for 2e5 particles (`compute_smoothing`: 420 ms).
+    h has a kink where the last neighbour changes, so finite differences only agree if the step causes no change: error 3-6 % with 17-29 %
+    changed, 2e-7 with none (float64).
+11. Covariant H → x, m, with the current H (D4: jumps accepted). Then measure how much the jumps disturb a real position
+    optimisation; if they do, offer the taper + `volume_preserving` as an option.
 12. Chain everything; `freeze_smoothing`.
 
 **Phase 4: performance**

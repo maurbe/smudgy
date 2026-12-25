@@ -37,7 +37,8 @@ def compute_density(pc, kernel_name=None, structure=None, *, wrt=None):
     Positions and smoothing count as independent inputs, i.e. ``"positions"``
     is the gradient at fixed smoothing. After ``compute_smoothing`` the
     smoothing follows the positions, and that part of the total derivative is
-    missing here, although it can be as large as this one.
+    missing here, although it can be as large as this one: add it with
+    :func:`smudgy.diff.compute_smoothing`.
 
     ``"smoothing_tensors"`` is the symmetric gradient with respect to H, as in
     :func:`smudgy.diff.deposit`. The neighbour indices are constants.

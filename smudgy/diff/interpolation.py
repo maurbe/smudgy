@@ -50,7 +50,8 @@ def interpolate(
     -----
     All inputs count as independent: ``"positions"`` and ``"weights"`` are
     the gradients at fixed density and smoothing. To include the density,
-    pass its gradient on to :func:`smudgy.diff.compute_density` (see below).
+    pass its gradient on to :func:`smudgy.diff.compute_density` (see below);
+    likewise for the smoothing and :func:`smudgy.diff.compute_smoothing`.
     Without `query_positions` the particles are the query points, and
     ``"positions"`` includes that part.
 

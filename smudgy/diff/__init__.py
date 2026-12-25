@@ -8,5 +8,6 @@ loss with respect to `value` and returns those with respect to the inputs.
 from .density import compute_density
 from .deposition import deposit
 from .interpolation import interpolate
+from .smoothing import compute_smoothing
 
-__all__ = ["compute_density", "deposit", "interpolate"]
+__all__ = ["compute_density", "compute_smoothing", "deposit", "interpolate"]
