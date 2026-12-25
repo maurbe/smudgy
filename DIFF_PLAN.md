@@ -2,7 +2,7 @@
 
 Delete when §D is merged. Branch `dev_diff`, created from `dev-mpi-decomp` @ 9a93354. Written 2026-12-25.
 Replaces the approach in TODO §D where the two differ (see "Changes to TODO §D").
-Status: decisions taken (section 6); phases 0 and 1 (steps 1-6) done (2026-12-25), next: phase 2, step 7 (density).
+Status: decisions taken (section 6); phases 0 and 1 and step 7 done (2026-12-25), next: step 8 (interpolation `field`).
 
 ## 1. Summary
 
@@ -140,7 +140,10 @@ One commit per step. Each step: full test suite, golden snapshot unchanged, fini
 → **First usable version:** gradients of maps with fixed smoothing.
 
 **Phase 2: density and interpolation**
-7. Density: x, m, h/H.
+7. **Done** (`smudgy.diff.compute_density`). Density: x, m, h/H. Backward / forward time (2e5 particles, K = 32): Metal 2.2 isotropic, 1.8
+   covariant; CPU 7.6 and 12 (72 and 85 ms), nearly all of it atomic adds to the neighbours; the h/H gradient alone needs none (7 and 12 ms).
+   Step 14: a transposed neighbour list would avoid them. At fixed h the position gradient is far from the total one (isotropic, K = 32,
+   random particles: correlation 0.81), so phase 3 matters for densities.
 8. Interpolation `field`: x, queries, m, f, ρ, h/H.
 9. Optional: `gradient`, `divergence`, `curl` (needs W'' for every kernel).
 

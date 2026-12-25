@@ -6,73 +6,9 @@ import numpy as np
 
 from .. import execution
 from ..backend._common import plane_basis
+from ._common import _SMOOTHING, _check_supported, _cotangent, _resolve_wrt
 
-_INPUTS = ("positions", "weights", "fields", "smoothing_lengths", "smoothing_tensors")
-# the smoothing input of each structure (None: fixed grid)
-_SMOOTHING = {
-    None: None,
-    "separable": "smoothing_lengths",
-    "isotropic": "smoothing_lengths",
-    "covariant": "smoothing_tensors",
-}
 _AVERAGE_EPS = 1e-10  # as in PointCloud.deposit
-
-
-def _check_supported(pc):
-    """Raise NotImplementedError for what has no adjoint yet."""
-    if pc.backend != "quadrants":
-        raise NotImplementedError("smudgy.diff needs the 'quadrants' backend")
-    if pc.size > 1:
-        raise NotImplementedError("smudgy.diff does not support several MPI ranks yet")
-
-
-def _resolve_wrt(wrt, kernel_name, has_fields, structure):
-    """Return the validated tuple of the inputs to differentiate with respect to."""
-    smoothing = _SMOOTHING[structure]
-    if wrt is None:
-        candidates = (
-            "positions",
-            "weights",
-            "fields" if has_fields else None,
-            smoothing,
-        )
-        wrt = [name for name in candidates if name is not None]
-    wrt = (wrt,) if isinstance(wrt, str) else tuple(wrt)
-    unknown = [name for name in wrt if name not in _INPUTS]
-    if unknown:
-        raise ValueError(f"unknown 'wrt' entries {unknown}; expected any of {_INPUTS}")
-    if "fields" in wrt and not has_fields:
-        raise ValueError("'fields' in 'wrt' needs fields, but fields=None")
-    for name in wrt:
-        if name in _SMOOTHING.values() and name != smoothing:
-            needed = [k for k, v in _SMOOTHING.items() if v == name]
-            raise ValueError(
-                f"{name!r} in 'wrt' needs adaptive=True and structure in {needed}"
-            )
-    # the separable tophat is integrated exactly over the cells: no steps
-    stepwise = kernel_name == "ngp" or (
-        kernel_name == "tophat" and structure != "separable"
-    )
-    if stepwise and {"positions", smoothing} & {*wrt}:
-        raise ValueError(
-            f"{kernel_name!r} has no useful gradient with respect to positions and "
-            "smoothing (zero almost everywhere): use a smoother kernel, or "
-            "wrt=('weights', 'fields')"
-        )
-    return wrt
-
-
-def _cotangent(array, shape, name):
-    """`array` as a float32 cotangent of the given shape; None means zero."""
-    if array is None:
-        return np.zeros(shape, dtype=np.float32)
-    array = np.asarray(array, dtype=np.float32)
-    if array.shape != shape:
-        raise ValueError(
-            f"the cotangent of the {name} grid must have shape {shape}, "
-            f"got {array.shape}"
-        )
-    return array
 
 
 def _average_vjp(cot_fields, cot_weights, averaged, mean, weights_grid):
@@ -283,8 +219,8 @@ def deposit(
             cot_fields, cot_weights = cotangent
         else:
             cot_fields, cot_weights = cotangent, None
-        cot_fields = _cotangent(cot_fields, fields_shape, "fields")
-        cot_weights = _cotangent(cot_weights, grid_shape, "weights")
+        cot_fields = _cotangent(cot_fields, fields_shape, "fields grid")
+        cot_weights = _cotangent(cot_weights, grid_shape, "weights grid")
         if mean is not None:
             cot_fields, cot_weights = _average_vjp(
                 cot_fields, cot_weights, average, mean, saved_weights_grid

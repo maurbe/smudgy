@@ -247,7 +247,7 @@ def test_warns_below_eta_crit():
     assert set(pullback(np.ones((2, *GRIDS[3])))) == {
         "positions", "weights", "fields", "smoothing_tensors",
     }  # fmt: skip
-    with pytest.raises(ValueError, match="needs adaptive=True and structure"):
+    with pytest.raises(ValueError, match="needs structure in"):
         smudgy.diff.deposit(_cloud(x, m, H, 3), f, wrt="smoothing_lengths", **kwargs)
 
 

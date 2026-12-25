@@ -5,6 +5,7 @@ Every function runs the usual forward operation and returns
 loss with respect to `value` and returns those with respect to the inputs.
 """
 
+from .density import compute_density
 from .deposition import deposit
 
-__all__ = ["deposit"]
+__all__ = ["compute_density", "deposit"]

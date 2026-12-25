@@ -1111,6 +1111,37 @@ class PointCloud:
             at_particles=False,
         )
 
+    def _density_inputs(self, kernel_name, structure) -> dict[str, Any]:
+        """Check the arguments of :meth:`compute_density`; return the backend's."""
+        st = self._resolve_structure(structure)
+        check_particle_structure(st, "density")
+        kn = self._resolve_kernel(kernel_name)
+        self._check_smoothing_computed(st)
+        if self.smoothing.nn_inds is None:
+            raise ValueError(
+                "No neighbor data for the density estimate: smoothing data set "
+                "via 'set_smoothing' can only be used for 'deposit'. Call "
+                "'compute_smoothing' first."
+            )
+        combined_positions, combined_weights = self._combined_positions_weights(
+            self.smoothing.ghost_positions, self.smoothing.ghost_weights
+        )
+        return dict(
+            kernel_name=kn,
+            dim=self.dim,
+            query_positions=self.decomposition.local_positions,
+            positions=combined_positions,
+            weights=combined_weights,
+            nn_inds=self.smoothing.nn_inds,
+            h=(
+                self.smoothing.smoothing_tensors
+                if st == "covariant"
+                else self.smoothing.smoothing_lengths
+            ),
+            boxsize=self.boxsize,
+            structure=st,
+        )
+
     def compute_density(
         self,
         kernel_name: str | None = None,
@@ -1144,41 +1175,11 @@ class PointCloud:
         this rescaling.
 
         """
-        st = self._resolve_structure(structure)
-        check_particle_structure(st, "density")
-        kn = self._resolve_kernel(kernel_name)
-        self._check_smoothing_computed(st)
-        if self.smoothing.nn_inds is None:
-            raise ValueError(
-                "No neighbor data for the density estimate: smoothing data set "
-                "via 'set_smoothing' can only be used for 'deposit'. Call "
-                "'compute_smoothing' first."
-            )
-
+        inputs = self._density_inputs(kernel_name, structure)
+        kn, st = inputs["kernel_name"], inputs["structure"]
         if self.verbose and self.rank == 0:
             print(f"[smudgy] Computing density using {st} '{kn}' kernel")
-
-        nn_inds_local = self.smoothing.nn_inds
-        combined_positions, combined_weights = self._combined_positions_weights(
-            self.smoothing.ghost_positions, self.smoothing.ghost_weights
-        )
-        density = execution._dispatch(
-            "compute_density",
-            backend=self.backend,
-            kernel_name=kn,
-            dim=self.dim,
-            query_positions=self.decomposition.local_positions,
-            positions=combined_positions,
-            weights=combined_weights,
-            nn_inds=nn_inds_local,
-            h=(
-                self.smoothing.smoothing_tensors
-                if st == "covariant"
-                else self.smoothing.smoothing_lengths
-            ),
-            boxsize=self.boxsize,
-            structure=st,
-        )
+        density = execution._dispatch("compute_density", backend=self.backend, **inputs)
 
         self.smoothing.kernel_name = kn
         self.smoothing.density_kernel[st] = kn
