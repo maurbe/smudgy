@@ -1548,7 +1548,7 @@ class PointCloud:
         self._ghost_smoothing_cache[structure] = (key, result)
         return result
 
-    def _interpolate_local(
+    def _local_interpolation_inputs(
         self,
         query_positions_local: npt.NDArray[np.floating],
         ghost_info: GhostInfo,
@@ -1556,8 +1556,8 @@ class PointCloud:
         fields_sizes: list[int],
         mode: InterpolationMode,
         structure_temp: Structure,
-    ) -> npt.NDArray[np.floating]:
-        """Interpolate `fields` at this rank's targets (rank-local result).
+    ) -> dict[str, Any]:
+        """Backend arguments to interpolate `fields` at this rank's targets.
 
         `ghost_info` holds the targets' neighbor lists into the local
         particles followed by its ghosts; the ghosts' fields, densities and
@@ -1581,9 +1581,7 @@ class PointCloud:
             ghost_info, structure_temp, combined_weights
         )
 
-        return execution._dispatch(
-            "interpolate",
-            backend=self.backend,
+        return dict(
             kernel_name=self.smoothing.density_kernel[structure_temp],
             dim=self.dim,
             query_positions=query_positions_local,
@@ -1596,6 +1594,55 @@ class PointCloud:
             mode=mode,
             structure=structure_temp,
             cache=backend_cache,
+        )
+
+    def _interpolation_inputs(
+        self, fields, query_positions, mode, structure
+    ) -> dict[str, Any]:
+        """Check the arguments of :meth:`interpolate`; return the backend's.
+
+        Finds the neighbours of the query positions, if given.
+        """
+        check_interpolation_mode(mode, self.dim)
+        structure_temp = self._resolve_structure(structure)
+        check_particle_structure(structure_temp, "interpolation")
+        # a density implies smoothing data at the particles and their neighbors
+        self._check_density_computed(structure_temp)
+        kernel_name = self.smoothing.density_kernel[structure_temp]
+        num_neighbors = self.smoothing.num_neighbors
+
+        fields, fields_sizes = self._resolve_fields(fields)
+        self._check_field_dimensionality(mode, fields_sizes)
+
+        if not self._has_query_positions(query_positions):
+            if self.ghosts.nn_inds.shape[1] != num_neighbors:
+                raise ValueError(
+                    f"The neighbor lists ({self.ghosts.nn_inds.shape[1]} neighbors, "
+                    "from the last 'find_neighbors' call) do not match the smoothing "
+                    f"data ({num_neighbors} neighbors); call 'compute_smoothing' and "
+                    "'compute_density' again."
+                )
+            self._print_interpolation(
+                mode, "particle positions", structure_temp, kernel_name
+            )
+            return self._local_interpolation_inputs(
+                self.decomposition.local_positions,
+                self.ghosts,
+                fields,
+                fields_sizes,
+                mode,
+                structure_temp,
+            )
+
+        query_ghosts = self._route_queries(query_positions, num_neighbors)
+        self._print_interpolation(mode, "query positions", structure_temp, kernel_name)
+        return self._local_interpolation_inputs(
+            self.query_routing.local_positions,
+            query_ghosts,
+            fields,
+            fields_sizes,
+            mode,
+            structure_temp,
         )
 
     def interpolate(
@@ -1701,47 +1748,8 @@ class PointCloud:
         >>> curl = pc.interpolate('velocity', query_positions, mode='curl')
 
         """
-        check_interpolation_mode(mode, self.dim)
-        structure_temp = self._resolve_structure(structure)
-        check_particle_structure(structure_temp, "interpolation")
-        # a density implies smoothing data at the particles and their neighbors
-        self._check_density_computed(structure_temp)
-        kernel_name = self.smoothing.density_kernel[structure_temp]
-        num_neighbors = self.smoothing.num_neighbors
-
-        fields, fields_sizes = self._resolve_fields(fields)
-        self._check_field_dimensionality(mode, fields_sizes)
-
-        if not self._has_query_positions(query_positions):
-            if self.ghosts.nn_inds.shape[1] != num_neighbors:
-                raise ValueError(
-                    f"The neighbor lists ({self.ghosts.nn_inds.shape[1]} neighbors, "
-                    "from the last 'find_neighbors' call) do not match the smoothing "
-                    f"data ({num_neighbors} neighbors); call 'compute_smoothing' and "
-                    "'compute_density' again."
-                )
-            self._print_interpolation(
-                mode, "particle positions", structure_temp, kernel_name
-            )
-            return self._interpolate_local(
-                self.decomposition.local_positions,
-                self.ghosts,
-                fields,
-                fields_sizes,
-                mode,
-                structure_temp,
-            )
-
-        query_ghosts = self._route_queries(query_positions, num_neighbors)
-        self._print_interpolation(mode, "query positions", structure_temp, kernel_name)
-        return self._interpolate_local(
-            self.query_routing.local_positions,
-            query_ghosts,
-            fields,
-            fields_sizes,
-            mode,
-            structure_temp,
-        )
+        inputs = self._interpolation_inputs(fields, query_positions, mode, structure)
+        return execution._dispatch("interpolate", backend=self.backend, **inputs)
 
     def _prepare_deposit(
         self,

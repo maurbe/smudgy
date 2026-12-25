@@ -6,7 +6,13 @@ import numpy as np
 
 from .. import execution
 from ..backend._common import plane_basis
-from ._common import _SMOOTHING, _check_supported, _cotangent, _resolve_wrt
+from ._common import (
+    _SMOOTHING,
+    _check_supported,
+    _cotangent,
+    _resolve_wrt,
+    _split_fields,
+)
 
 _AVERAGE_EPS = 1e-10  # as in PointCloud.deposit
 
@@ -24,15 +30,6 @@ def _average_vjp(cot_fields, cot_weights, averaged, mean, weights_grid):
     cot_fields[averaged] *= inv
     cot_weights = cot_weights - np.sum(cot_fields[averaged] * mean, axis=0)
     return cot_fields, cot_weights
-
-
-def _split_fields(grad, fields, sizes):
-    """Gradient of the stacked components (N, C) in the structure of `fields`."""
-    parts = np.split(grad, np.cumsum(sizes)[:-1], axis=1)
-    if isinstance(fields, list):
-        return parts
-    one_dimensional = isinstance(fields, np.ndarray) and fields.ndim == 1
-    return parts[0][:, 0] if one_dimensional else parts[0]
 
 
 def _smoothing_inputs(prepared, structure):

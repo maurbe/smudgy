@@ -2,7 +2,7 @@
 
 Delete when §D is merged. Branch `dev_diff`, created from `dev-mpi-decomp` @ 9a93354. Written 2026-12-25.
 Replaces the approach in TODO §D where the two differ (see "Changes to TODO §D").
-Status: decisions taken (section 6); phases 0 and 1 and step 7 done (2026-12-25), next: step 8 (interpolation `field`).
+Status: decisions taken (section 6); phases 0-2 done (steps 1-8, 2026-12-25) except the optional step 9; next: phase 3, step 10 (isotropic h → x).
 
 ## 1. Summary
 
@@ -144,7 +144,9 @@ One commit per step. Each step: full test suite, golden snapshot unchanged, fini
    covariant; CPU 7.6 and 12 (72 and 85 ms), nearly all of it atomic adds to the neighbours; the h/H gradient alone needs none (7 and 12 ms).
    Step 14: a transposed neighbour list would avoid them. At fixed h the position gradient is far from the total one (isotropic, K = 32,
    random particles: correlation 0.81), so phase 3 matters for densities.
-8. Interpolation `field`: x, queries, m, f, ρ, h/H.
+8. **Done** (`smudgy.diff.interpolate`, `mode="field"`). x, queries, m, f, ρ, h/H; pass the ρ gradient on to the pullback of
+   `compute_density` to include the density. Backward / forward time (2e5 particles, K = 32): Metal 2.2 isotropic, 3.2 covariant;
+   CPU 7.8 and 8.3 (97 and 146 ms), atomics as in step 7; the query gradient alone needs none (17 and 27 ms).
 9. Optional: `gradient`, `divergence`, `curl` (needs W'' for every kernel).
 
 **Phase 3: smoothing**
