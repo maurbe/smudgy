@@ -2,7 +2,7 @@
 
 Delete when §D is merged. Branch `dev_diff`, created from `dev-mpi-decomp` @ 9a93354. Written 2026-12-25.
 Replaces the approach in TODO §D where the two differ (see "Changes to TODO §D").
-Status: decisions taken (section 6); steps 1-4 done (2026-12-25), next: step 5 (covariant).
+Status: decisions taken (section 6); steps 1-5 done (2026-12-25), next: step 6 (separable, planes, `extent`).
 
 ## 1. Summary
 
@@ -131,7 +131,8 @@ One commit per step. Each step: full test suite, golden snapshot unchanged, fini
    (1e6 particles, 128³): 0.4-0.6 CPU, 0.6-1.0 Metal. Averaged maps jump where a particle touches an empty cell (documented).
 4. **Done.** Isotropic: x, m, f, h (h as an independent input). Backward / forward time (2e5 particles, 128³): 0.9 CPU, 0.6 Metal;
    sampled branch 2.0 CPU, 4.5 Metal (forward sums the samples per cell in a local buffer, the adjoint does not: step 14).
-5. Covariant: x, m, f, H.
+5. **Done.** Covariant: x, m, f, H (symmetric matrix gradient, no eigenvector derivatives; includes the half-box cap). Backward / forward
+   time (2e5 particles, 128³): 0.85 CPU, 0.8 Metal; sampled branch 1.9 CPU, 4.3 Metal (step 14, as for isotropic).
 6. Separable, plane projection (`H₂ = (P H² Pᵀ)^½`, same formula as in section 5), `averaged`, `extent`.
 
 → **First usable version:** gradients of maps with fixed smoothing.

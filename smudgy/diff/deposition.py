@@ -4,7 +4,13 @@ import warnings
 
 import numpy as np
 
-_INPUTS = ("positions", "weights", "fields", "smoothing_lengths")
+_INPUTS = ("positions", "weights", "fields", "smoothing_lengths", "smoothing_tensors")
+# the smoothing input of each structure (None: fixed grid)
+_SMOOTHING = {
+    None: None,
+    "isotropic": "smoothing_lengths",
+    "covariant": "smoothing_tensors",
+}
 _AVERAGE_EPS = 1e-10  # as in PointCloud.deposit
 
 
@@ -14,10 +20,10 @@ def _check_supported(pc, structure, extent, plane_projection):
         raise NotImplementedError("smudgy.diff needs the 'quadrants' backend")
     if pc.size > 1:
         raise NotImplementedError("smudgy.diff does not support several MPI ranks yet")
-    if structure not in (None, "isotropic"):
+    if structure not in _SMOOTHING:
         raise NotImplementedError(
-            f"structure={structure!r} is not differentiable yet: use 'isotropic' or "
-            "adaptive=False"
+            f"structure={structure!r} is not differentiable yet: use 'isotropic', "
+            "'covariant' or adaptive=False"
         )
     if extent is not None or plane_projection is not None:
         raise NotImplementedError(
@@ -25,23 +31,33 @@ def _check_supported(pc, structure, extent, plane_projection):
         )
 
 
-def _resolve_wrt(wrt, kernel_name, has_fields, adaptive):
+def _resolve_wrt(wrt, kernel_name, has_fields, structure):
     """Return the validated tuple of the inputs to differentiate with respect to."""
+    smoothing = _SMOOTHING[structure]
     if wrt is None:
-        absent = (None if has_fields else "fields", None if adaptive else _INPUTS[3])
-        wrt = [name for name in _INPUTS if name not in absent]
+        candidates = (
+            "positions",
+            "weights",
+            "fields" if has_fields else None,
+            smoothing,
+        )
+        wrt = [name for name in candidates if name is not None]
     wrt = (wrt,) if isinstance(wrt, str) else tuple(wrt)
     unknown = [name for name in wrt if name not in _INPUTS]
     if unknown:
         raise ValueError(f"unknown 'wrt' entries {unknown}; expected any of {_INPUTS}")
     if "fields" in wrt and not has_fields:
         raise ValueError("'fields' in 'wrt' needs fields, but fields=None")
-    if "smoothing_lengths" in wrt and not adaptive:
-        raise ValueError("'smoothing_lengths' in 'wrt' needs adaptive=True")
-    if kernel_name in ("ngp", "tophat") and {"positions", "smoothing_lengths"} & {*wrt}:
+    for name in wrt:
+        if name in _SMOOTHING.values() and name != smoothing:
+            needed = next(k for k, v in _SMOOTHING.items() if v == name)
+            raise ValueError(
+                f"{name!r} in 'wrt' needs adaptive=True and structure={needed!r}"
+            )
+    if kernel_name in ("ngp", "tophat") and {"positions", smoothing} & {*wrt}:
         raise ValueError(
             f"{kernel_name!r} has no useful gradient with respect to positions and "
-            "smoothing lengths (zero almost everywhere): use a smoother kernel, or "
+            "smoothing (zero almost everywhere): use a smoother kernel, or "
             "wrt=('weights', 'fields')"
         )
     return wrt
@@ -102,8 +118,9 @@ def deposit(
 ):
     """Deposit like :meth:`smudgy.PointCloud.deposit` and return its pullback.
 
-    So far for fixed-grid (``adaptive=False``) and isotropic deposition onto
-    the full box, on a single rank with the ``"quadrants"`` backend.
+    So far for fixed-grid (``adaptive=False``), isotropic and covariant
+    deposition onto the full box, on a single rank with the ``"quadrants"``
+    backend.
 
     Parameters
     ----------
@@ -115,9 +132,10 @@ def deposit(
         See :meth:`smudgy.PointCloud.deposit`.
     wrt : str or sequence of str, optional
         Inputs to differentiate with respect to: any of ``"positions"``,
-        ``"weights"``, ``"fields"`` (if given) and ``"smoothing_lengths"``
-        (adaptive only). Default: all that apply. ``"ngp"`` and ``"tophat"``
-        only allow ``"weights"`` and ``"fields"``.
+        ``"weights"``, ``"fields"`` (if given), ``"smoothing_lengths"``
+        (isotropic) and ``"smoothing_tensors"`` (covariant). Default: all that
+        apply. ``"ngp"`` and ``"tophat"`` only allow ``"weights"`` and
+        ``"fields"``.
 
     Returns
     -------
@@ -135,13 +153,18 @@ def deposit(
 
     Notes
     -----
-    Adaptive deposition: positions and smoothing lengths count as independent
-    inputs, i.e. ``"positions"`` is the gradient at fixed smoothing lengths.
+    Adaptive deposition: positions and smoothing count as independent inputs,
+    i.e. ``"positions"`` is the gradient at fixed smoothing.
+
+    ``"smoothing_tensors"`` is the gradient with respect to H itself (semi-axes
+    as eigenvalues), shape (N, D, D): the symmetric G with ``dL = sum_ab G_ab
+    dH_ab`` for a symmetric change dH. For ``H = B B^T`` the gradient with
+    respect to B is ``2 G B``.
 
     Particles whose kernel is narrower than `eta_crit` cells are deposited
     through a sample table, which is piecewise constant in positions and
-    smoothing lengths: their gradients with respect to both are zero, and a
-    warning gives their fraction. Weights and fields are not affected.
+    smoothing: their gradients with respect to both are zero, and a warning
+    gives their fraction. Weights and fields are not affected.
 
     ``"cic"`` weights have kinks, so the position gradient jumps where a
     particle crosses a cell centre plane; it is continuous from ``"tsc"`` on.
@@ -168,7 +191,7 @@ def deposit(
     )
     _check_supported(pc, structure, extent, plane_projection)
     weights_only = fields is None
-    wrt = _resolve_wrt(wrt, kernel_name, not weights_only, adaptive)
+    wrt = _resolve_wrt(wrt, kernel_name, not weights_only, structure)
 
     grids = pc.deposit(
         fields=fields,
@@ -205,14 +228,20 @@ def deposit(
     boxsizes = np.broadcast_to(pc.boxsize, (pc.dim,))
     options = dict(kernel_name=kernel_name, periodic=True)  # no extent: periodic box
     if adaptive:
-        hsml = pc.smoothing.smoothing_lengths
+        if structure == "isotropic":
+            smoothing = (pc.smoothing.smoothing_lengths,)
+        else:
+            smoothing = (
+                pc.smoothing.smoothing_tensors_eigvecs,
+                pc.smoothing.smoothing_tensors_eigvals,
+            )
         options["eta_crit"] = eta_crit
-        sampled = adjoint.sampled_fraction(hsml, boxsizes, grid_shape, **options)
-        if sampled and {"positions", "smoothing_lengths"} & {*wrt}:
+        sampled = adjoint.sampled_fraction(smoothing, boxsizes, grid_shape, **options)
+        if sampled and {"positions", _SMOOTHING[structure]} & {*wrt}:
             warnings.warn(
                 f"{100 * sampled:.2g}% of the particles have kernels narrower than "
                 f"eta_crit={eta_crit:g} cells: their gradients with respect to "
-                "positions and smoothing lengths are zero. Use a coarser grid or "
+                "positions and smoothing are zero. Use a coarser grid or "
                 "more neighbours to avoid this.",
                 stacklevel=2,
             )
@@ -241,8 +270,8 @@ def deposit(
         rest = (boxsizes, cot_fields, cot_weights)
         grads = {}
         if adaptive:
-            *shared, grads["smoothing_lengths"] = adjoint.deposit_isotropic_vjp(
-                *particles, hsml, *rest, **options
+            *shared, grads[_SMOOTHING[structure]] = adjoint.deposit_radial_vjp(
+                *particles, smoothing, *rest, **options
             )
         else:
             shared = adjoint.deposit_fixed_vjp(*particles, *rest, **options)

@@ -13,7 +13,7 @@ from smudgy.backend.kernel_table import SPHERICAL
 from smudgy.backend.quadrants.deposition import _QUADRATURE_TABLES
 from smudgy.backend.quadrants.deposition import deposit as backend_deposit
 from smudgy.backend.quadrants.deposition_adjoint import (
-    deposit_isotropic_vjp,
+    deposit_radial_vjp,
     sampled_fraction,
 )
 from smudgy.diff.testing import directional_derivative
@@ -78,8 +78,8 @@ def test_matches_float64_reference(name, method, dim, periodic):
     cot_f = rng.normal(size=(2, *GRIDS[dim])).astype(np.float32)
     cot_w = rng.normal(size=GRIDS[dim]).astype(np.float32)
     options = dict(kernel_name=name, integration_method=method, periodic=periodic)
-    got_x, got_f, got_m, got_h = deposit_isotropic_vjp(
-        x, f, m, h, BOX[:dim], cot_f, cot_w, **options
+    got_x, got_f, got_m, got_h = deposit_radial_vjp(
+        x, f, m, (h,), BOX[:dim], cot_f, cot_w, **options
     )
 
     x64, h64 = x.astype(np.float64), h.astype(np.float64)
@@ -167,8 +167,8 @@ def test_adjoint_of_linear_inputs(dim, periodic, eta):
     )  # fmt: skip
     cot_f = rng.normal(size=grid_f.shape).astype(np.float32)
     cot_w = rng.normal(size=grid_w.shape).astype(np.float32)
-    _, grad_f, grad_m, _ = deposit_isotropic_vjp(
-        x, f, m, h, BOX[:dim], cot_f, cot_w, **common
+    _, grad_f, grad_m, _ = deposit_radial_vjp(
+        x, f, m, (h,), BOX[:dim], cot_f, cot_w, **common
     )
     total_f = np.sum(cot_f.astype(np.float64) * grid_f)
     total = total_f + np.sum(cot_w.astype(np.float64) * grid_w)
@@ -191,7 +191,7 @@ def test_sampled_particles_have_zero_gradient_and_warn():
     grads = pullback(np.random.default_rng(0).normal(size=value.shape))
     assert 0 < narrow.sum() < 400
     fraction = sampled_fraction(
-        h, BOX, GRIDS[3], kernel_name="wendland_c4", eta_crit=4.0, periodic=True
+        (h,), BOX, GRIDS[3], kernel_name="wendland_c4", eta_crit=4.0, periodic=True
     )
     assert fraction == pytest.approx(narrow.mean())
     assert not np.any(grads["positions"][narrow])
