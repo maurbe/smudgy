@@ -1143,17 +1143,16 @@ class PointCloud:
             )
         # values are read and checked on rank 0; every rank raises together
         if self.rank == 0:
-            values_full = np.asarray(values, dtype=np.float32)
+            values = np.asarray(values)
             n_total = int(self.decomposition.counts.sum())
-            shape_ok = values_full.shape[0] == n_total
+            shape_ok = values.shape[0] == n_total
             error_msg = (
                 None
                 if shape_ok
-                else f"Length of '{name}' ({values_full.shape[0]}) must match "
+                else f"Length of '{name}' ({values.shape[0]}) must match "
                 f"number of points ({n_total})"
             )
         else:
-            values_full = None
             shape_ok = error_msg = None
 
         shape_ok, error_msg = execution._bcast(
@@ -1162,12 +1161,14 @@ class PointCloud:
         if not shape_ok:
             raise ValueError(error_msg)
 
-        values_sorted = (
-            values_full[self.decomposition.root_order] if self.rank == 0 else None
-        )
-        values_local = execution._scatterv_rows(
-            self.comm, values_sorted, self.decomposition.counts, root=0
-        )
+        route = self.decomposition.route
+        if route is None:  # single rank: input order kept
+            values_local = np.array(values, dtype=np.float32, order="C")
+        else:
+            chunk = execution._scatterv_rows(
+                self.comm, values, route.input_counts, dtype=np.float32
+            )
+            values_local = route.apply(self.comm, chunk)
 
         if self.rank == 0 and hasattr(self, name):
             print(f"Overwriting existing attribute '{name}' on PointCloud instance.")
