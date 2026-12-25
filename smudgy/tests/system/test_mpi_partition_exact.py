@@ -41,6 +41,9 @@ def _reference(positions, weights, size, rank, domain, periodic):
     from smudgy.decomposition import _partition_boundary_codes, hilbert_encode
     from smudgy.execution import _balanced_counts
 
+    if periodic:  # box [0, 1)
+        positions = np.minimum(np.mod(positions, 1), np.nextafter(np.float32(1), 0))
+        positions = positions.astype(np.float32)
     codes = hilbert_encode(positions, *domain, periodic=periodic, backend="numpy")
     order = np.argsort(codes, kind="stable")
     counts = _balanced_counts(positions.shape[0], size)

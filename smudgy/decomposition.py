@@ -399,6 +399,20 @@ def _find_splitters(
     )
 
 
+def _wrap_into_domain(
+    positions: FloatArray, domain_min: FloatArray, domain_max: FloatArray
+) -> FloatArray:
+    """Wrap float32 positions into the periodic domain ``[domain_min, domain_max)``.
+
+    Values just below the upper edge can round up to it, which scipy's
+    periodic cKDTree rejects, hence the clip to the largest float32 below it.
+    """
+    domain_min = np.asarray(domain_min, dtype=np.float32)
+    domain_max = np.asarray(domain_max, dtype=np.float32)
+    wrapped = domain_min + np.mod(positions - domain_min, domain_max - domain_min)
+    return np.minimum(wrapped, np.nextafter(domain_max, np.float32(0)))
+
+
 def hilbert_decompose(
     comm: MPI.Comm,
     positions: FloatArray,
@@ -427,7 +441,7 @@ def hilbert_decompose(
     domain_min, domain_max : np.ndarray
         Domain bounds, shape (D,), identical on every rank.
     periodic : bool, default False
-        Whether the domain is periodic.
+        Whether the domain is periodic; positions are then wrapped into it.
     backend : {"numpy", "quadrants"} or None, default None
         Where the Hilbert keys are computed and sorted; see
         :func:`hilbert_encode` and :func:`hilbert_argsort`. Same partition
@@ -440,6 +454,8 @@ def hilbert_decompose(
     """
     rank = comm.Get_rank()
     size = comm.Get_size()
+    if periodic:
+        positions = _wrap_into_domain(positions, domain_min, domain_max)
 
     if size == 1:
         # single rank: no encode/sort/exchange, particles keep input order
@@ -509,8 +525,9 @@ def hilbert_partition_and_scatter(
 ) -> DecompositionInfo:
     """Distribute particles held by one rank; see :func:`hilbert_decompose`.
 
-    `root` only sends every rank an equal, unsorted chunk of its arrays. The
-    ranks then sort and exchange these among themselves.
+    `root` only sends every rank an equal, unsorted chunk of its arrays,
+    converted to float32 one chunk at a time. The ranks then sort and exchange
+    these among themselves. The input arrays are never modified or aliased.
 
     Parameters
     ----------
@@ -519,11 +536,12 @@ def hilbert_partition_and_scatter(
     positions : np.ndarray or None
         All particle positions, shape (N, D); only read on ``root``.
     weights : np.ndarray or None
-        All particle weights, shape (N,); only read on ``root``.
+        All particle weights, shape (N,); only read on ``root``. None there
+        means unit weights.
     domain_min, domain_max : np.ndarray
         Domain bounds, shape (D,), identical on every rank.
     periodic : bool, default False
-        Whether the domain is periodic.
+        Whether the domain is periodic; positions are then wrapped into it.
     root : int, default 0
         Rank holding the input arrays.
     backend : {"numpy", "quadrants"} or None, default None
@@ -534,13 +552,27 @@ def hilbert_partition_and_scatter(
     DecompositionInfo
         This rank's share of the point cloud and its provenance.
     """
-    if comm.Get_size() > 1:
-        n = comm.bcast(
-            positions.shape[0] if comm.Get_rank() == root else None, root=root
+    rank, size = comm.Get_rank(), comm.Get_size()
+    dtype = np.float32
+    if size == 1:
+        positions = np.array(positions, dtype=dtype, order="C")
+        unit_weights = weights is None
+        if not unit_weights:
+            weights = np.array(weights, dtype=dtype, order="C")
+    else:
+        n, unit_weights = comm.bcast(
+            (positions.shape[0], weights is None) if rank == root else None, root=root
         )
-        counts = execution._balanced_counts(n, comm.Get_size())
-        positions = execution._scatterv_rows(comm, positions, counts, root=root)
-        weights = execution._scatterv_rows(comm, weights, counts, root=root)
+        counts = execution._balanced_counts(n, size)
+        positions = execution._scatterv_rows(
+            comm, positions, counts, root=root, dtype=dtype
+        )
+        if not unit_weights:
+            weights = execution._scatterv_rows(
+                comm, weights, counts, root=root, dtype=dtype
+            )
+    if unit_weights:
+        weights = np.ones(positions.shape[0], dtype=dtype)
     return hilbert_decompose(
         comm,
         positions,

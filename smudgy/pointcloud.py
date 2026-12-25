@@ -90,6 +90,9 @@ def _resolve_plane_projection(
     )
 
 
+_NO_DOMAIN = "Without a 'boxsize', the cloud must have at least one particle."
+
+
 def _input_error(positions, weights, boxsize) -> str | None:
     """Why the constructor inputs are invalid, or None if they are valid."""
     if positions.ndim != 2 or positions.shape[1] not in (1, 2, 3):
@@ -107,6 +110,13 @@ def _input_error(positions, weights, boxsize) -> str | None:
         if not np.all(box > 0):
             return f"'boxsize' must be positive, got {box.tolist()}"
     return None
+
+
+def _resolve_boxsize(boxsize, dim: int) -> npt.NDArray | None:
+    """Box size per axis, shape (dim,), or None without periodicity."""
+    if boxsize is None:
+        return None
+    return np.broadcast_to(np.asarray(boxsize), (dim,)).copy()
 
 
 class PointCloud:
@@ -156,14 +166,7 @@ class PointCloud:
             re-initialize an already running runtime, or any other
             ``qd.init`` keyword argument (e.g. ``cpu_max_num_threads``).
         """
-        self.verbose = verbose
-        self.comm = MPI.COMM_WORLD
-        self.rank = self.comm.Get_rank()
-        self.size = self.comm.Get_size()
-        if verbose and self.rank == 0:
-            print(f"[smudgy] Using {self.size} MPI rank{'s' if self.size > 1 else ''}")
-
-        self.set_backend(backend, **kwargs)
+        self._init_runtime(verbose, backend, **kwargs)
 
         # Inputs are validated on rank 0, the only rank reading them; the
         # verdict is broadcast so that every rank raises together.
@@ -171,75 +174,53 @@ class PointCloud:
         if self.rank == 0:
             positions = np.asarray(positions)
             error_msg = _input_error(positions, weights, boxsize)
+            if error_msg is None and boxsize is None and positions.shape[0] == 0:
+                error_msg = _NO_DOMAIN
         if self.size > 1:
             error_msg = execution._bcast(self.comm, error_msg)
         if error_msg is not None:
             raise ValueError(error_msg)
 
+        dim = domain = None
         if self.rank == 0:
-            dim = positions.shape[-1]
-            positions_full = positions.astype(np.float32)
-
-            weights_full = (
-                np.ones(positions_full.shape[0], dtype=np.float32)
-                if weights is None
-                else np.asarray(weights, dtype=np.float32)
+            weights = None if weights is None else np.asarray(weights)
+            dim = positions.shape[1]
+            boxsize = _resolve_boxsize(boxsize, dim)
+            domain = (
+                (positions.min(axis=0), positions.max(axis=0))
+                if boxsize is None
+                else (np.zeros(dim), boxsize)
             )
-
-            if boxsize is None:
-                periodic_resolved = False
-                boxsize_resolved = None
-            else:
-                periodic_resolved = True
-                boxsize_resolved = np.broadcast_to(np.asarray(boxsize), (dim,)).copy()
-
-                # Wrap into [0, boxsize) in float32: the input need not be
-                # wrapped, and values just below boxsize can round up to it
-                # in float32, which scipy's periodic cKDTree rejects. Both
-                # np.mod and the cast can land exactly on boxsize, hence the
-                # clip to the largest float32 below it.
-                boxsize_f32 = boxsize_resolved.astype(np.float32)
-                positions_full = np.mod(positions_full, boxsize_f32)
-                positions_full = np.minimum(
-                    positions_full, np.nextafter(boxsize_f32, np.float32(0))
-                ).astype(np.float32)
-
-            # domain of the Hilbert quantization: the box, or the bounding box
-            if periodic_resolved:
-                domain_min = np.zeros(dim, dtype=np.float32)
-                domain_max = boxsize_resolved.astype(np.float32)
-            else:
-                domain_min = positions_full.min(axis=0)
-                domain_max = positions_full.max(axis=0)
-        else:
-            dim = periodic_resolved = boxsize_resolved = None
-            positions_full = weights_full = None
-            domain_min = domain_max = None
-
+            # same bounds as those of the float32 positions: rounding is monotonic
+            domain = tuple(bound.astype(np.float32) for bound in domain)
         if self.size > 1:
-            (
-                dim,
-                periodic_resolved,
-                boxsize_resolved,
-                domain_min,
-                domain_max,
-            ) = execution._bcast(
-                self.comm,
-                (dim, periodic_resolved, boxsize_resolved, domain_min, domain_max),
-            )
-
-        self.dim = dim
-        self.periodic = periodic_resolved
-        self.boxsize = boxsize_resolved
+            dim, boxsize, domain = execution._bcast(self.comm, (dim, boxsize, domain))
 
         self.decomposition = hilbert_partition_and_scatter(
             self.comm,
-            positions_full,
-            weights_full,
-            domain_min=domain_min,
-            domain_max=domain_max,
-            periodic=self.periodic,
+            positions,
+            weights,
+            domain_min=domain[0],
+            domain_max=domain[1],
+            periodic=boxsize is not None,
         )
+        self._init_state(dim, boxsize)
+
+    def _init_runtime(self, verbose, backend, **kwargs) -> None:
+        """Set up the communicator and the backend (first step of construction)."""
+        self.verbose = verbose
+        self.comm = MPI.COMM_WORLD
+        self.rank = self.comm.Get_rank()
+        self.size = self.comm.Get_size()
+        if verbose and self.rank == 0:
+            print(f"[smudgy] Using {self.size} MPI rank{'s' if self.size > 1 else ''}")
+        self.set_backend(backend, **kwargs)
+
+    def _init_state(self, dim, boxsize) -> None:
+        """Set all remaining attributes from ``self.decomposition`` (last step)."""
+        self.dim = dim
+        self.periodic = boxsize is not None
+        self.boxsize = boxsize
         # aliases of this rank's share, not copies
         self.positions = self.decomposition.local_positions
         self.weights = self.decomposition.local_weights
