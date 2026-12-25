@@ -1,0 +1,180 @@
+# Differentiable smudgy: plan (TEMPORARY)
+
+Delete when §D is merged. Branch `dev_diff`, created from `dev-mpi-decomp` @ 9a93354. Written 2026-12-25.
+Replaces the approach in TODO §D where the two differ (see "Changes to TODO §D").
+Status: decisions taken (section 6); steps 1-3 done (2026-12-25), next: step 4.
+
+## 1. Summary
+
+- Build **hand-written adjoint (VJP) kernels** in Quadrants, one per forward kernel. Do not use `kernel.grad`.
+- Neighbour **indices** are constants. Everything computed from them (distances, h, Σ, H, ρ) is differentiable.
+- Every step returns gradients for all its inputs. "Frozen h" and "full" gradients then differ only in whether the smoothing
+  adjoint is chained at the end.
+- Two parts of the forward model are not differentiable as they are: the sample-table branch (`eta < eta_crit`) and the
+  covariant H when a neighbour enters or leaves. Both need a decision (D3, D4).
+
+## 2. Variables
+
+Pipeline: `x, m → nn_inds → h or Σ → H → ρ → interpolate`, and `x, m, f, h/H → deposit`.
+
+| Variable | Gradient? | Notes |
+| --- | --- | --- |
+| fields `f` | yes, phase 1 | linear: adjoint = gather of the grid cotangent |
+| weights `m` | yes, phase 1 | linear in deposit; nonlinear via Σ (covariant) and `m/ρ` in interpolate |
+| positions `x`, h/H fixed | yes, phase 1 | |
+| h, H as inputs | yes, phase 1 | same loop as positions, almost free; also allows optimising h or H directly |
+| query positions | yes, phase 2 | |
+| positions through ρ, h, H (total derivative) | yes, phases 2–3 | chain of the adjoints |
+| box size, extent, plane basis | later, if needed | |
+| `nn_inds`, K, grid size, kernel name, decomposition | no | discrete |
+| `H` eigenvectors | never exposed | undefined for equal eigenvalues; use H instead |
+
+Outputs: `deposit` (incl. `averaged`, projected), `density`, `interpolate` (`field` first; `gradient`, `divergence`, `curl` need W'').
+
+## 3. What other codes do
+
+| Code | Neighbours / discrete choices | Backward pass |
+| --- | --- | --- |
+| diffSPH (PyTorch) | search has no gradient ("adjacency is not differentiable by nature"); gradients flow through the pairs | autodiff + recomputing pair terms instead of storing them |
+| JAX-SPH | JAX-MD cell list, rebuilt in the loop | plain JAX autodiff; checked with finite differences; custom adjoints left to future work |
+| pmwd (particle mesh) | none | custom VJPs for scatter and gather, to save memory |
+| gsplat (3D Gaussian splatting) | tile binning and depth sort not part of the derivation | hand-derived gradients for mean, covariance, scale, rotation |
+
+- Covariant deposition is closest to gsplat: anisotropic kernels onto a grid, hand-derived gradients.
+- Neither SPH paper says how adaptive h is treated in its experiments. SPH theory has the matching terms ("grad-h", Springel & Hernquist 2002).
+- DISCO-DJ II could not be read (no HTML version), so nothing here relies on it.
+
+Sources: diffSPH arXiv:2507.21684, JAX-SPH arXiv:2403.04750, pmwd arXiv:2211.09815, gsplat arXiv:2312.02121,
+[Quadrants autodiff docs](https://genesis-embodied-ai.github.io/quadrants/user_guide/autodiff.html).
+
+## 4. Findings in our code (measured, Quadrants 1.5.0, CPU + Metal)
+
+**Autodiff**
+- `_density_kernel`, `_isotropic` and the fixed-grid TSC kernel were tried: `.grad` fails to compile for all three
+  (statements mixed with the particle loop).
+- Rewritten to avoid that, density works. Adaptive deposition still fails: autodiff cannot size its stack for a per-particle stencil.
+- Open upstream bugs give silently wrong adjoints in runtime loops: quadrants #1106, #1107, #1124. Our kernels are such loops.
+
+**Hand-written adjoints** (isotropic, 3D, Wendland C4, prototypes)
+
+| | vs finite differences | time, N = 200k: forward / autodiff / hand-written |
+| --- | --- | --- |
+| density | ≤ 5e-4 (equals autodiff to 3e-7) | CPU 6 / 91 / 62 ms; Metal 7 / 382 / 11 ms |
+| deposit, 128³ | ≤ 2e-4 (N = 2000, 32³: ≤ 3e-3) | CPU 200 / fails / 98 ms; Metal 18 / fails / 10 ms |
+
+Forward here is a simplified prototype kernel, not the package one. The deposit adjoint only reads the grid, so it needs no atomics.
+
+**Discrete parts**
+
+| Part | Behaviour | Action |
+| --- | --- | --- |
+| `nn_inds` | isotropic h, density, field interpolation: no visible jump when neighbours swap (uniform cloud) | none |
+| covariant Σ, H | H jumps by 6–10 % at a swap | D4 |
+| sample table, `eta < eta_crit` | `floor` → zero position gradient; clustered 64³ particles, K = 32: 40–67 % of particles on a 128³ grid, 0 % for a uniform cloud | D3 |
+| stencil bounds | harmless if W → 0 at the edge | tophat, NGP: reject for positions |
+| `extent` / slab cut on centres | particle appears or disappears at the edge | document |
+| `max` clamps (`ratio_max`, `min_axis`, periodic h cap) | kinks, gradient defined on each side | none |
+| r = 0 (self-pair) | `1/r` | guard; the term is zero |
+
+## 5. Maths
+
+**Deposit.** `M_c = m I_c / T`, `T = Σ_c I_c`. Combined cotangent `g_c = w̄_c + Σ_f f · f̄_c`, `A = Σ_c g_c I_c / T`:
+
+- `m̄ = A`, `f̄_f = m Σ_c (cotangent of field f)_c I_c / T`
+- `θ̄ = (m/T) Σ_c (g_c − A) ∂I_c/∂θ`, for θ = x, h or H. The renormalisation is included exactly; prefactors cancel.
+
+**Covariant tensors.** `H = ζ Σ^½ = V diag(ζ√λ) Vᵀ`. For a cotangent on `R = Σ^½`:
+
+- `Σ̄ = V [(Vᵀ R̄ V)_ij / (√λ_i + √λ_j)] Vᵀ`
+- No `1/(λ_i − λ_j)`, so equal eigenvalues are safe. Checked in float64: ≤ 5e-9 down to a relative gap of 6e-6.
+- The forward pass keeps its eigendecomposition. With `ratio_max` active, use the divided differences of the clamped function.
+- In deposit: `q² = |H⁻¹ dx|²`, and the gradient goes to H as a matrix, not to eigenvalues and eigenvectors.
+
+**Smoothing.** `h_i = |x_i − x_k|` with k the K-th neighbour: h̄_i goes to those two particles.
+`ζ_max` works the same way, through the outermost neighbour.
+
+**MPI.** Adjoint of `push_to_ghosts` = reverse `Alltoallv` + add into `export_local_index`. Adjoint of the grid sum = send each rank its
+part of the grid cotangent.
+
+## 6. Decisions
+
+| | Question | Recommendation | Alternative |
+| --- | --- | --- | --- |
+| D1 | Backward pass | hand-written adjoints; autodiff only as a cross-check in tests | wait for upstream; still no adaptive deposit |
+| D2 | Default position gradient | full derivative; `freeze_smoothing=True` option | frozen by default: cheaper, but a biased gradient |
+| D3 | Kernels below `eta_crit` | differentiable mode widens them smoothly: `h² → h² + h_f²` (covariant: `H² → H² + h_f² 1`) and uses quadrature for all | exact cell integrals (§CK1): accurate, isotropic only, near-zero gradients inside a cell |
+| D4 | Jumps of covariant H | opt-in smooth estimator: taper `(1 − d²/d_K²)²` in Σ **and** `volume_preserving` | accept jumps; fine for frozen H |
+| D5 | Interface | `value, pullback = smudgy.diff.deposit(pc, ...)`; `pullback(cotangent)` → dict of gradients | `Tape`-style recording: more code, more hidden state |
+| D6 | Wrapper | PyTorch and JAX, thin, last phase; which one first? | none |
+| D7 | Precision | float32, as now; cotangents too | float64 on CPU: useful for tests, needs typed kernels |
+| D8 | Branch base | keep `dev-mpi-decomp` (phase 5 needs its routing) → merge that branch into `dev` first | rebase onto `dev` now |
+
+**Decided 2026-12-25:** D1 yes, D2 yes, D3 **no** (no widening; the forward result stays that of `deposit`), D4 **accept the jumps**
+(taper + `volume_preserving` kept as a later optimisation), D5 yes, D6 JAX first, then PyTorch, D7 yes, D8 resolved (`dev-mpi-decomp`
+is merged into `origin/dev`). Open for step 4: what the position and h gradients of particles below `eta_crit` should be.
+
+- **D3**: the forward result in differentiable mode then differs from the default one. h_f sets resolution against gradient quality;
+  start with a kernel diameter of 4 cells. It affects large kernels slightly too.
+- **D4**: tested on one moving point (K = 32, 64). Taper alone or volume-preserving alone still jump (3–8 %); both together
+  do not (steps ~1e-4). It changes the ellipsoids: mean c/a 0.66 → 0.72 at K = 32, 0.76 → 0.73 at K = 64.
+
+## 7. Steps
+
+One commit per step. Each step: full test suite, golden snapshot unchanged, finite-difference test.
+
+**Phase 0: base**
+1. **Done.** `smudgy/diff/` package and a finite-difference test helper (float32, relative step ~2e-3, 4th order).
+2. **Done** (`test_kernel_gradients.py`: all correct; no position gradient for `tophat`). Kernel checks: `gradient` against finite differences of `evaluate` for all kernels, incl. projected. List which kernels are allowed.
+
+**Phase 1: deposit, single rank**
+3. **Done.** Fixed grid (CIC and higher): x, m, f, incl. `averaged`. `extent` and planes: step 6. Backward / forward time
+   (1e6 particles, 128³): 0.4-0.6 CPU, 0.6-1.0 Metal. Averaged maps jump where a particle touches an empty cell (documented).
+4. Isotropic: x, m, f, h. Includes D3.
+5. Covariant: x, m, f, H.
+6. Separable, plane projection (`H₂ = (P H² Pᵀ)^½`, same formula as in section 5), `averaged`, `extent`.
+
+→ **First usable version:** gradients of maps with fixed smoothing.
+
+**Phase 2: density and interpolation**
+7. Density: x, m, h/H.
+8. Interpolation `field`: x, queries, m, f, ρ, h/H.
+9. Optional: `gradient`, `divergence`, `curl` (needs W'' for every kernel).
+
+**Phase 3: smoothing**
+10. Isotropic h → x.
+11. Covariant H → x, m. Includes D4.
+12. Chain everything; `freeze_smoothing`.
+
+**Phase 4: performance**
+13. Keep arrays on the device between forward and backward (now: numpy in, numpy out on every call).
+14. Benchmarks. Target: backward ≤ 3× forward.
+
+**Phase 5: MPI**
+15. Ghost and grid-sum adjoints; gradients in the local particle order (`gather_particles` gives the original order).
+
+**Phase 6: users**
+16. PyTorch / JAX wrapper, tutorial (recover positions from a map), docs, merge into `dev`.
+
+## 8. Tests
+
+- Finite differences per kernel × structure × dimension, periodic or not.
+- Linear inputs: `<ḡ, deposit(f)> = <pullback(ḡ), f>` to ~1e-6.
+- Mass conservation: a constant weights-grid cotangent gives zero position and h gradient (periodic grid).
+- Density also against autodiff.
+- Equal eigenvalues, self-pairs, coincident particles, `ratio_max` active.
+- MPI: 1 rank = 2–4 ranks.
+- End to end: gradient descent recovers a displaced cloud from its map.
+
+## 9. Risks
+
+- Hand-written adjoints can drift from the forward code → share the `qd.func` helpers; the finite-difference tests cover every combination.
+- Midpoint quadrature makes the gradient of small kernels noisy → `simpson` as the option in differentiable mode; compare in step 4.
+- Full gradients assume fixed neighbour lists: for an optimiser, redo the search at every step.
+- One particle can be the K-th neighbour of many others → uneven, but correct, gradients.
+
+## 10. Changes to TODO §D
+
+- "Uses Quadrants autodiff" → hand-written adjoints.
+- §D3: no change to the forward pass and no Newton–Schulz needed; the formula in section 5 replaces both.
+- §D5: soft clamps not needed. The real problem is the neighbour swap (D4).
+- §D2: moved to phase 4; correctness does not depend on it. The fastcache issue (#882) does not affect hand-written kernels.
