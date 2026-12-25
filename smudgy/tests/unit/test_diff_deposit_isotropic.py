@@ -135,7 +135,7 @@ def test_finite_differences(dim, averaged):
         return np.sum(cot_f * grid_f) + np.sum(cot_w * grid_w)
 
     with warnings.catch_warnings():
-        warnings.simplefilter("error")  # no particle below eta_crit
+        warnings.filterwarnings("error", message=".*narrower than eta_crit")  # no particle below eta_crit
         _, pullback = smudgy.diff.deposit(_cloud(x, m, h, dim), f, **kwargs)
     grads = pullback((cot_f, cot_w))
     cell = float(np.min(BOX[:dim] / GRIDS[dim]))
@@ -200,7 +200,7 @@ def test_sampled_particles_have_zero_gradient_and_warn():
     assert np.all(grads["smoothing_lengths"][~narrow])
     assert np.all(grads["weights"])
     with warnings.catch_warnings():  # irrelevant for the linear inputs
-        warnings.simplefilter("error")
+        warnings.filterwarnings("error", message=".*narrower than eta_crit")
         smudgy.diff.deposit(pc, f, wrt=("weights", "fields"), **kwargs)
 
 

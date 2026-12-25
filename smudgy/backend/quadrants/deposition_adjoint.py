@@ -11,7 +11,7 @@ writes its own result and no atomics are needed.
 import numpy as np
 import quadrants as qd
 
-from .._common import as_f32, check_fixed_grid_kernel
+from .._common import as_f32, check_fixed_grid_kernel, plane_basis
 from . import check_index_limits
 from .deposition import (
     _FIXED_STENCILS,
@@ -21,8 +21,14 @@ from .deposition import (
     _grid_spec,
     _load_grid_spec,
     _next_offset,
+    _round_up_stencil,
 )
-from .kernels import build_kernel_sample_grid, create_spherical_kernel
+from .kernels import (
+    _separable_integrate_1d,
+    build_kernel_sample_grid,
+    create_separable_kernel,
+    create_spherical_kernel,
+)
 
 
 # -----------------------------------------------------------------------------
@@ -259,6 +265,205 @@ def deposit_fixed_vjp(
             grad_weights,
         )
     return grad_positions, grad_fields, grad_weights
+
+
+# =============================================================================
+# Separable kernel
+# =============================================================================
+@qd.kernel
+def _separable_adjoint(
+    F_1d_fn: qd.template(),
+    evaluate_1d_fn: qd.template(),
+    sigma_fn: qd.template(),
+    kernel_support: qd.f32,
+    dim: qd.template(),
+    periodic: qd.template(),
+    positions: qd.types.ndarray(dtype=qd.f32, ndim=2),  # (N, D)
+    fields: qd.types.ndarray(dtype=qd.f32, ndim=2),  # (N, F)
+    smoothing_lengths: qd.types.ndarray(dtype=qd.f32, ndim=2),  # (N, D)
+    particle_weights: qd.types.ndarray(dtype=qd.f32, ndim=1),  # (N,)
+    cell_size_inv: qd.types.ndarray(dtype=qd.f32, ndim=1),  # (D,)
+    max_support: qd.f32,
+    MAX_STENCIL: qd.template(),
+    grid_spec: qd.types.ndarray(dtype=qd.i32, ndim=2),  # (2, D)
+    cot_fields: qd.types.ndarray(dtype=qd.f32),  # (*grid, F)
+    cot_weights: qd.types.ndarray(dtype=qd.f32),  # grid
+    grad_positions: qd.types.ndarray(dtype=qd.f32, ndim=2),  # (N, D), output
+    grad_fields: qd.types.ndarray(dtype=qd.f32, ndim=2),  # (N, F), zeroed output
+    grad_weights: qd.types.ndarray(dtype=qd.f32, ndim=1),  # (N,), output
+    grad_h: qd.types.ndarray(dtype=qd.f32, ndim=2),  # (N, D), output
+):
+    """Adjoint of :func:`.deposition._separable`.
+
+    The share of a cell is ``sigma prod_d a_d`` with ``a = F(q_r) - F(q_l)``
+    on every axis, q_l and q_r the cell's faces in units of h. As F' = W:
+
+    - ``da/dx = -(W(q_r) - W(q_l)) / h``
+    - ``da/dh = -(q_r W(q_r) - q_l W(q_l)) / h``
+
+    There is no renormalisation and no sample table.
+    """
+    sig = sigma_fn(dim)
+    N, off = _load_grid_spec(grid_spec, dim)
+    inv = qd.Vector.zero(qd.f32, dim)
+    for d in qd.static(range(dim)):
+        inv[d] = cell_size_inv[d]
+
+    for p in range(positions.shape[0]):
+        h = qd.Vector.zero(qd.f32, dim)
+        for d in qd.static(range(dim)):
+            h[d] = smoothing_lengths[p, d]
+        h_max = h[0]
+        d_max = 0
+        for d in qd.static(range(1, dim)):
+            if h[d] > h_max:
+                h_max = h[d]
+                d_max = d
+        cap = 1.0  # all h are scaled by it: support at most half the box
+        if qd.static(periodic):
+            if h_max > max_support:
+                cap = max_support / h_max
+                h *= cap
+
+        a = qd.Matrix.zero(qd.f32, dim, MAX_STENCIL)
+        da_dx = qd.Matrix.zero(qd.f32, dim, MAX_STENCIL)
+        da_dh = qd.Matrix.zero(qd.f32, dim, MAX_STENCIL)
+        lo = qd.Vector.zero(qd.i32, dim)
+        ext = qd.Vector.zero(qd.i32, dim)
+        for d in qd.static(range(dim)):
+            x_cell = positions[p, d] * inv[d]
+            h_cell = h[d] * inv[d]
+            inv_h = 1.0 / h_cell
+            support_cell = kernel_support * h_cell
+            i_min = qd.cast(qd.floor(x_cell - support_cell), qd.i32)
+            i_max = qd.cast(qd.ceil(x_cell + support_cell), qd.i32) - 1
+            if qd.static(not periodic):
+                i_min = qd.max(i_min, 0)
+                i_max = qd.min(i_max, N[d] - 1)
+            lo[d] = i_min
+            ext[d] = i_max - i_min + 1
+            for si in range(ext[d]):
+                q_left = (i_min + si - x_cell) * inv_h
+                q_right = ((i_min + si + 1) - x_cell) * inv_h
+                w_left = evaluate_1d_fn(q_left, dim)
+                w_right = evaluate_1d_fn(q_right, dim)
+                a[d, si] = _separable_integrate_1d(
+                    F_1d_fn, kernel_support, dim, q_left, q_right
+                )
+                # per unit length, not per cell: inv_h * inv = 1 / h
+                da_dx[d, si] = (w_left - w_right) * inv_h * inv[d]
+                da_dh[d, si] = (q_left * w_left - q_right * w_right) * inv_h * inv[d]
+
+        grad_w = 0.0
+        g_x = qd.Vector.zero(qd.f32, dim)
+        g_h = qd.Vector.zero(qd.f32, dim)
+        w_particle = particle_weights[p]
+        s = qd.Vector.zero(qd.i32, dim)
+        for _ in range(_box_count(ext, dim)):
+            cell = qd.Vector.zero(qd.i32, dim)
+            share = sig
+            others = qd.Vector.one(qd.f32, dim)  # [e]: product without axis e
+            for d in qd.static(range(dim)):
+                c, _ok = _brick_index(lo[d] + s[d], N[d], off[d], periodic)
+                cell[d] = c
+                share *= a[d, s[d]]
+                for e in qd.static(range(dim)):
+                    if qd.static(e != d):
+                        others[e] *= a[d, s[d]]
+            g = _combined_cotangent(cot_fields, cot_weights, fields, p, cell)
+            grad_w += g * share
+            for d in qd.static(range(dim)):
+                g_x[d] += g * others[d] * da_dx[d, s[d]]
+                g_h[d] += g * others[d] * da_dh[d, s[d]]
+            for f in range(fields.shape[1]):
+                # plain store: only this iteration writes row p
+                grad_fields[p, f] = (
+                    grad_fields[p, f] + w_particle * share * cot_fields[cell, f]
+                )
+            s = _next_offset(s, ext, dim)
+
+        grad_weights[p] = grad_w
+        along = 0.0
+        if cap < 1.0:  # h_capped = h max_support / h_max: only ratios matter
+            for d in qd.static(range(dim)):
+                along += g_h[d] * h[d] / h_max
+        for d in qd.static(range(dim)):
+            grad_positions[p, d] = w_particle * sig * g_x[d]
+            g_d = cap * g_h[d]
+            if d == d_max:
+                g_d -= along
+            grad_h[p, d] = w_particle * sig * g_d
+
+
+def deposit_separable_vjp(
+    particle_positions,
+    particle_fields,
+    particle_weights,
+    particle_hsml,
+    boxsizes,
+    cot_fields,
+    cot_weights,
+    *,
+    kernel_name,
+    periodic,
+):
+    """Adjoint of :func:`.deposition.deposit` with ``structure="separable"``.
+
+    Parameters as in :func:`deposit_fixed_vjp`, plus the per-axis smoothing
+    lengths (N, D).
+
+    Returns
+    -------
+    grad_positions, grad_fields, grad_weights, grad_hsml : np.ndarray
+        float32 arrays of shape (N, D), (N, F), (N,) and (N, D). Positions and
+        smoothing lengths are independent inputs here.
+
+    """
+    positions = as_f32(particle_positions)
+    fields = as_f32(particle_fields)
+    hsml = as_f32(particle_hsml)
+    cot_weights = as_f32(cot_weights)
+    cot_fields = as_f32(np.moveaxis(np.asarray(cot_fields), 0, -1))
+    check_index_limits(particle_fields=fields, cot_fields=cot_fields)
+
+    n, dim = positions.shape
+    gridnums = cot_weights.shape
+    kspec = create_separable_kernel(kernel_name)
+    _, inv, max_support = _radial_geometry(kspec.support, boxsizes, gridnums)
+    spec, _, _ = _grid_spec(gridnums, periodic)
+
+    grad_positions = np.zeros((n, dim), dtype=np.float32)
+    grad_fields = np.zeros(fields.shape, dtype=np.float32)
+    grad_weights = np.zeros(n, dtype=np.float32)
+    grad_hsml = np.zeros((n, dim), dtype=np.float32)
+    if n:
+        # widest per-axis stencil, as in the forward pass
+        max_stencil = _round_up_stencil(
+            int(np.ceil(np.max(2 * kspec.support * hsml.max(axis=0) * inv))) + 2
+        )
+        _separable_adjoint(
+            kspec.F_1d,
+            kspec.evaluate_1d,
+            kspec.sigma,
+            kspec.support,
+            dim,
+            bool(periodic),
+            positions,
+            fields,
+            hsml,
+            as_f32(particle_weights),
+            np.array(inv, dtype=np.float32),
+            max_support,
+            max_stencil,
+            spec,
+            cot_fields,
+            cot_weights,
+            grad_positions,
+            grad_fields,
+            grad_weights,
+            grad_hsml,
+        )
+    return grad_positions, grad_fields, grad_weights, grad_hsml
 
 
 # =============================================================================
@@ -751,11 +956,12 @@ def deposit_radial_vjp(
     periodic,
     integration_method="midpoint",
     eta_crit=4.0,
+    projected=False,
 ):
     """Adjoint of isotropic and covariant :func:`.deposition.deposit`.
 
-    Parameters as in :func:`deposit_fixed_vjp`, plus the cell quadrature rule
-    and `eta_crit` of the forward call, and `smoothing`: ``(hsml,)`` of shape
+    Parameters as in :func:`deposit_fixed_vjp`, plus the cell quadrature rule,
+    `eta_crit` and `projected` of the forward call, and `smoothing`: ``(hsml,)`` of shape
     (N,) for isotropic, ``(eigvecs, eigvals)`` of H, shapes (N, D, D) and
     (N, D), for covariant kernels.
 
@@ -780,9 +986,9 @@ def deposit_radial_vjp(
 
     n, dim = positions.shape
     gridnums = cot_weights.shape
-    kspec = create_spherical_kernel(kernel_name)
+    kspec = create_spherical_kernel(kernel_name, projected)
     cell_sizes, inv, max_support = _radial_geometry(kspec.support, boxsizes, gridnums)
-    table = build_kernel_sample_grid(kernel_name, dim, eta_crit)
+    table = build_kernel_sample_grid(kernel_name, dim, eta_crit, projected=projected)
     spec, _, _ = _grid_spec(gridnums, periodic)
 
     grad_positions = np.zeros((n, dim), dtype=np.float32)
@@ -818,3 +1024,36 @@ def deposit_radial_vjp(
             grad_smoothing,
         )
     return grad_positions, grad_fields, grad_weights, grad_smoothing
+
+
+def project_2d_vjp(h_tensor, cot_h2d, eigvals, eigvecs, plane):
+    """Adjoint of :func:`.tensor_utils.project_2d` with respect to H.
+
+    With ``H_2 = S^(1/2)``, ``S = P H^2 P^T`` and H_2 = V diag(mu) V^T, the
+    cotangent of S is ``V [(V^T G V)_ab / (mu_a + mu_b)] V^T`` (finite for
+    equal eigenvalues) and that of H is ``A H + H A``, ``A = P^T (...) P``.
+
+    Parameters
+    ----------
+    h_tensor : np.ndarray
+        3D smoothing tensors, shape (N, 3, 3), symmetric.
+    cot_h2d : np.ndarray
+        Symmetric cotangent G of the projected tensors, shape (N, 2, 2).
+    eigvals, eigvecs : np.ndarray
+        Eigensystem of the projected tensors, as returned by `project_2d`.
+    plane : tuple of int or array_like
+        As in `project_2d`.
+
+    Returns
+    -------
+    np.ndarray
+        Symmetric gradient with respect to `h_tensor`, float32, (N, 3, 3).
+
+    """
+    P = plane_basis(plane)
+    G = np.einsum("nca,ncd,ndb->nab", eigvecs, cot_h2d, eigvecs, dtype=np.float64)
+    sums = eigvals[:, :, None] + eigvals[:, None, :]
+    G = np.divide(G, sums, out=np.zeros_like(G), where=sums > 0)
+    B = eigvecs.transpose(0, 2, 1) @ P  # V^T P
+    AH = np.einsum("nca,ncd,ndb->nab", B, G, B, optimize=True) @ h_tensor
+    return (AH + AH.transpose(0, 2, 1)).astype(np.float32)

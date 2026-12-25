@@ -2,7 +2,7 @@
 
 Delete when §D is merged. Branch `dev_diff`, created from `dev-mpi-decomp` @ 9a93354. Written 2026-12-25.
 Replaces the approach in TODO §D where the two differ (see "Changes to TODO §D").
-Status: decisions taken (section 6); steps 1-5 done (2026-12-25), next: step 6 (separable, planes, `extent`).
+Status: decisions taken (section 6); phases 0 and 1 (steps 1-6) done (2026-12-25), next: phase 2, step 7 (density).
 
 ## 1. Summary
 
@@ -133,7 +133,9 @@ One commit per step. Each step: full test suite, golden snapshot unchanged, fini
    sampled branch 2.0 CPU, 4.5 Metal (forward sums the samples per cell in a local buffer, the adjoint does not: step 14).
 5. **Done.** Covariant: x, m, f, H (symmetric matrix gradient, no eigenvector derivatives; includes the half-box cap). Backward / forward
    time (2e5 particles, 128³): 0.85 CPU, 0.8 Metal; sampled branch 1.9 CPU, 4.3 Metal (step 14, as for isotropic).
-6. Separable, plane projection (`H₂ = (P H² Pᵀ)^½`, same formula as in section 5), `averaged`, `extent`.
+6. **Done** (`PointCloud.deposit` split into `_prepare_deposit` / run / `_finish_deposit`, shared with `smudgy.diff`; golden snapshot
+   bit-identical). Backward / forward time (2e5 particles): separable 1.0 CPU, 0.8 Metal; projected covariant 2.5 CPU, 4.6 Metal (the H₂ → H
+   adjoint runs in numpy: step 14). Separable, plane projection (`H₂ = (P H² Pᵀ)^½`, same formula as in section 5), `averaged`, `extent`.
 
 → **First usable version:** gradients of maps with fixed smoothing.
 

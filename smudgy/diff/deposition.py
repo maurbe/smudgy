@@ -4,31 +4,26 @@ import warnings
 
 import numpy as np
 
+from .. import execution
+from ..backend._common import plane_basis
+
 _INPUTS = ("positions", "weights", "fields", "smoothing_lengths", "smoothing_tensors")
 # the smoothing input of each structure (None: fixed grid)
 _SMOOTHING = {
     None: None,
+    "separable": "smoothing_lengths",
     "isotropic": "smoothing_lengths",
     "covariant": "smoothing_tensors",
 }
 _AVERAGE_EPS = 1e-10  # as in PointCloud.deposit
 
 
-def _check_supported(pc, structure, extent, plane_projection):
+def _check_supported(pc):
     """Raise NotImplementedError for what has no adjoint yet."""
     if pc.backend != "quadrants":
         raise NotImplementedError("smudgy.diff needs the 'quadrants' backend")
     if pc.size > 1:
         raise NotImplementedError("smudgy.diff does not support several MPI ranks yet")
-    if structure not in _SMOOTHING:
-        raise NotImplementedError(
-            f"structure={structure!r} is not differentiable yet: use 'isotropic', "
-            "'covariant' or adaptive=False"
-        )
-    if extent is not None or plane_projection is not None:
-        raise NotImplementedError(
-            "'extent' and 'plane_projection' are not differentiable yet"
-        )
 
 
 def _resolve_wrt(wrt, kernel_name, has_fields, structure):
@@ -50,11 +45,15 @@ def _resolve_wrt(wrt, kernel_name, has_fields, structure):
         raise ValueError("'fields' in 'wrt' needs fields, but fields=None")
     for name in wrt:
         if name in _SMOOTHING.values() and name != smoothing:
-            needed = next(k for k, v in _SMOOTHING.items() if v == name)
+            needed = [k for k, v in _SMOOTHING.items() if v == name]
             raise ValueError(
-                f"{name!r} in 'wrt' needs adaptive=True and structure={needed!r}"
+                f"{name!r} in 'wrt' needs adaptive=True and structure in {needed}"
             )
-    if kernel_name in ("ngp", "tophat") and {"positions", smoothing} & {*wrt}:
+    # the separable tophat is integrated exactly over the cells: no steps
+    stepwise = kernel_name == "ngp" or (
+        kernel_name == "tophat" and structure != "separable"
+    )
+    if stepwise and {"positions", smoothing} & {*wrt}:
         raise ValueError(
             f"{kernel_name!r} has no useful gradient with respect to positions and "
             "smoothing (zero almost everywhere): use a smoother kernel, or "
@@ -100,6 +99,31 @@ def _split_fields(grad, fields, sizes):
     return parts[0][:, 0] if one_dimensional else parts[0]
 
 
+def _smoothing_inputs(prepared, structure):
+    """Arrays that `prepared` passes to the backend as smoothing, as a tuple."""
+    if structure == "covariant":
+        names = ("particle_hmat_eigvecs", "particle_hmat_eigvals")
+    else:
+        names = ("particle_hsml",)
+    return tuple(prepared.kwargs[name] for name in names)
+
+
+def _lift_positions(grad, plane):
+    """Gradient with respect to the full positions, from that in the plane."""
+    if plane is None:
+        return grad
+    return (grad @ plane_basis(plane)).astype(np.float32)
+
+
+def _expand(grad, index, n):
+    """Per-particle gradient of all `n` particles, zero for those not deposited."""
+    if isinstance(index, slice):
+        return grad
+    full = np.zeros((n, *grad.shape[1:]), dtype=grad.dtype)
+    full[index] = grad
+    return full
+
+
 def deposit(
     pc,
     fields,
@@ -111,6 +135,7 @@ def deposit(
     kernel_name=None,
     structure=None,
     plane_projection=None,
+    plane_center=None,
     integration_method="midpoint",
     eta_crit=4.0,
     return_weights=False,
@@ -118,9 +143,7 @@ def deposit(
 ):
     """Deposit like :meth:`smudgy.PointCloud.deposit` and return its pullback.
 
-    So far for fixed-grid (``adaptive=False``), isotropic and covariant
-    deposition onto the full box, on a single rank with the ``"quadrants"``
-    backend.
+    So far on a single rank, with the ``"quadrants"`` backend.
 
     Parameters
     ----------
@@ -128,14 +151,14 @@ def deposit(
         The particles.
     fields, averaged, gridnums, extent, adaptive, kernel_name, structure
         See :meth:`smudgy.PointCloud.deposit`.
-    plane_projection, integration_method, eta_crit, return_weights
+    plane_projection, plane_center, integration_method, eta_crit, return_weights
         See :meth:`smudgy.PointCloud.deposit`.
     wrt : str or sequence of str, optional
         Inputs to differentiate with respect to: any of ``"positions"``,
         ``"weights"``, ``"fields"`` (if given), ``"smoothing_lengths"``
-        (isotropic) and ``"smoothing_tensors"`` (covariant). Default: all that
-        apply. ``"ngp"`` and ``"tophat"`` only allow ``"weights"`` and
-        ``"fields"``.
+        (isotropic, separable) and ``"smoothing_tensors"`` (covariant).
+        Default: all that apply. ``"ngp"`` and the isotropic and covariant
+        ``"tophat"`` only allow ``"weights"`` and ``"fields"``.
 
     Returns
     -------
@@ -161,10 +184,16 @@ def deposit(
     dH_ab`` for a symmetric change dH. For ``H = B B^T`` the gradient with
     respect to B is ``2 G B``.
 
-    Particles whose kernel is narrower than `eta_crit` cells are deposited
-    through a sample table, which is piecewise constant in positions and
-    smoothing: their gradients with respect to both are zero, and a warning
-    gives their fraction. Weights and fields are not affected.
+    Isotropic and covariant particles whose kernel is narrower than `eta_crit`
+    cells are deposited through a sample table, which is piecewise constant in
+    positions and smoothing: their gradients with respect to both are zero,
+    and a warning gives their fraction. Weights and fields are not affected.
+
+    With `extent`, particles outside get zero gradients. The map jumps when a
+    particle's centre crosses the edge, which the gradient does not see.
+    With `plane_projection`, positions and smoothing tensors still are the 3D
+    ones; without a third row in a tilted plane's `extent`, the position
+    gradient along the line of sight is zero.
 
     ``"cic"`` weights have kinks, so the position gradient jumps where a
     particle crosses a cell centre plane; it is continuous from ``"tsc"`` on.
@@ -186,38 +215,28 @@ def deposit(
     """
     from ..backend.quadrants import deposition_adjoint as adjoint
 
-    kernel_name, structure = pc._resolve_deposition_options(
-        adaptive, kernel_name, structure
-    )
-    _check_supported(pc, structure, extent, plane_projection)
-    weights_only = fields is None
-    wrt = _resolve_wrt(wrt, kernel_name, not weights_only, structure)
-
-    grids = pc.deposit(
-        fields=fields,
-        averaged=averaged,
-        gridnums=gridnums,
+    _check_supported(pc)
+    prepared = pc._prepare_deposit(
+        fields,
+        averaged,
+        gridnums,
+        extent=extent,
         adaptive=adaptive,
         kernel_name=kernel_name,
         structure=structure,
+        plane_projection=plane_projection,
+        plane_center=plane_center,
         integration_method=integration_method,
         eta_crit=eta_crit,
-        return_weights=True,
     )
-    positions, weights = (
-        pc.decomposition.local_positions,
-        pc.decomposition.local_weights,
-    )
-    if weights_only:
-        weights_grid = grids
-        stacked, sizes = np.empty((positions.shape[0], 0), dtype=np.float32), []
-        value = weights_grid
-        average = np.zeros(0, dtype=bool)
-    else:
-        fields_grid, weights_grid = grids
-        stacked, sizes = pc._resolve_fields(fields, dtype=np.float32)
-        value = (fields_grid, weights_grid) if return_weights else fields_grid
-        average = pc._resolve_averaged(averaged, sizes)
+    inputs = prepared.kwargs
+    kernel_name, structure = inputs["kernel_name"], inputs["structure"]
+    weights_only, average = prepared.weights_only, prepared.averaged
+    wrt = _resolve_wrt(wrt, kernel_name, not weights_only, structure)
+
+    grids = execution._dispatch("deposit", backend=pc.backend, **inputs)
+    fields_grid, weights_grid = grids
+    value = pc._finish_deposit(grids, prepared, return_weights)
 
     # copies, since the caller may modify the returned grids
     mean = saved_weights_grid = None
@@ -225,16 +244,20 @@ def deposit(
         mean, saved_weights_grid = fields_grid[average], weights_grid.copy()
 
     grid_shape = weights_grid.shape
-    boxsizes = np.broadcast_to(pc.boxsize, (pc.dim,))
-    options = dict(kernel_name=kernel_name, periodic=True)  # no extent: periodic box
+    n_particles, plane = pc.positions.shape[0], prepared.plane
+    particles = (
+        inputs["particle_positions"],
+        inputs["particle_fields"],
+        inputs["particle_weights"],
+    )
+    boxsizes = inputs["boxsizes"]
+    options = dict(kernel_name=kernel_name, periodic=inputs["periodic"])
+    tensors = None  # 3D smoothing tensors, if they are projected
     if adaptive:
-        if structure == "isotropic":
-            smoothing = (pc.smoothing.smoothing_lengths,)
-        else:
-            smoothing = (
-                pc.smoothing.smoothing_tensors_eigvecs,
-                pc.smoothing.smoothing_tensors_eigvals,
-            )
+        smoothing = _smoothing_inputs(prepared, structure)
+        if structure == "covariant" and plane is not None:
+            tensors = pc.smoothing.smoothing_tensors[prepared.index]
+    if structure in ("isotropic", "covariant"):
         options["eta_crit"] = eta_crit
         sampled = adjoint.sampled_fraction(smoothing, boxsizes, grid_shape, **options)
         if sampled and {"positions", _SMOOTHING[structure]} & {*wrt}:
@@ -246,7 +269,8 @@ def deposit(
                 stacklevel=2,
             )
         options["integration_method"] = integration_method
-    fields_shape = (stacked.shape[1], *grid_shape)
+        options["projected"] = plane is not None
+    fields_shape = (average.size, *grid_shape)
 
     def pullback(cotangent):
         if weights_only:
@@ -266,18 +290,40 @@ def deposit(
                 cot_fields, cot_weights, average, mean, saved_weights_grid
             )
 
-        particles = (positions, stacked, weights)
         rest = (boxsizes, cot_fields, cot_weights)
-        grads = {}
-        if adaptive:
-            *shared, grads[_SMOOTHING[structure]] = adjoint.deposit_radial_vjp(
-                *particles, smoothing, *rest, **options
+        if not adaptive:
+            grad_positions, grad_fields, grad_weights = adjoint.deposit_fixed_vjp(
+                *particles, *rest, **options
             )
+            grad_smoothing = None
+        elif structure == "separable":
+            grad_positions, grad_fields, grad_weights, grad_smoothing = (
+                adjoint.deposit_separable_vjp(*particles, *smoothing, *rest, **options)
+            )
+            grad_smoothing = grad_smoothing.sum(axis=1)  # one h for all axes
         else:
-            shared = adjoint.deposit_fixed_vjp(*particles, *rest, **options)
-        grads["positions"], grad_fields, grads["weights"] = shared
+            grad_positions, grad_fields, grad_weights, grad_smoothing = (
+                adjoint.deposit_radial_vjp(*particles, smoothing, *rest, **options)
+            )
+            if tensors is not None and "smoothing_tensors" in wrt:
+                vecs, vals = smoothing
+                grad_smoothing = adjoint.project_2d_vjp(
+                    tensors, grad_smoothing, vals, vecs, plane
+                )
+
+        grads = {
+            "positions": _lift_positions(grad_positions, plane),
+            "weights": grad_weights,
+            "fields": grad_fields,
+            _SMOOTHING[structure]: grad_smoothing,
+        }
+        grads = {
+            name: _expand(grads[name], prepared.index, n_particles) for name in wrt
+        }
         if "fields" in wrt:
-            grads["fields"] = _split_fields(grad_fields, fields, sizes)
-        return {name: grads[name] for name in wrt}
+            grads["fields"] = _split_fields(
+                grads["fields"], fields, prepared.fields_sizes
+            )
+        return grads
 
     return value, pullback

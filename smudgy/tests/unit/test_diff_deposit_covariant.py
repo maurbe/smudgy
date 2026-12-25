@@ -160,7 +160,7 @@ def test_finite_differences(dim, averaged):
         return np.sum(cot_f * grid_f) + np.sum(cot_w * grid_w)
 
     with warnings.catch_warnings():
-        warnings.simplefilter("error")  # no particle below eta_crit
+        warnings.filterwarnings("error", message=".*narrower than eta_crit")  # no particle below eta_crit
         _, pullback = smudgy.diff.deposit(_cloud(x, m, H, dim), f, **kwargs)
     grads = pullback((cot_f, cot_w))
     cell = float(np.min(BOX[:dim] / GRIDS[dim]))
@@ -247,7 +247,7 @@ def test_warns_below_eta_crit():
     assert set(pullback(np.ones((2, *GRIDS[3])))) == {
         "positions", "weights", "fields", "smoothing_tensors",
     }  # fmt: skip
-    with pytest.raises(ValueError, match="structure='isotropic'"):
+    with pytest.raises(ValueError, match="needs adaptive=True and structure"):
         smudgy.diff.deposit(_cloud(x, m, H, 3), f, wrt="smoothing_lengths", **kwargs)
 
 

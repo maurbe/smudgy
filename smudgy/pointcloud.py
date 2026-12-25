@@ -13,6 +13,7 @@ or :meth:`PointCloud.gather_queries`.
 import operator
 import warnings
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Literal
 
 import numpy as np
@@ -120,6 +121,18 @@ def _resolve_boxsize(boxsize, dim: int) -> npt.NDArray | None:
     if boxsize is None:
         return None
     return np.broadcast_to(np.asarray(boxsize), (dim,)).copy()
+
+
+@dataclass(slots=True)
+class _PreparedDeposit:
+    """Inputs of a deposition, see :meth:`PointCloud._prepare_deposit`."""
+
+    kwargs: dict[str, Any]  # arguments of the backend's `deposit`
+    averaged: npt.NDArray[np.bool_]  # one flag per field component
+    fields_sizes: list[int]  # components of each field
+    weights_only: bool  # fields=None
+    index: Any  # deposited particles: slice(None) or their indices
+    plane: Any  # None, two axis indices or two basis vectors (2, 3)
 
 
 class PointCloud:
@@ -1729,6 +1742,183 @@ class PointCloud:
             structure_temp,
         )
 
+    def _prepare_deposit(
+        self,
+        fields,
+        averaged,
+        gridnums,
+        *,
+        extent,
+        adaptive,
+        kernel_name,
+        structure,
+        plane_projection,
+        plane_center,
+        integration_method,
+        eta_crit,
+    ) -> "_PreparedDeposit":
+        """Backend arguments of :meth:`deposit` for this rank's particles.
+
+        Selects the particles inside `extent`, projects them onto the plane
+        and collects their smoothing data. Arguments as in :meth:`deposit`.
+        """
+        kernel_name_temp, structure_temp = self._resolve_deposition_options(
+            adaptive, kernel_name, structure
+        )
+        # fields=None: mass-only deposition (weights grid only, F=0 -- every
+        # backend kernel already skips its per-field loop for F=0).
+        weights_only = fields is None
+        if weights_only:
+            if np.any(averaged):
+                raise ValueError("'averaged' must be False when fields=None")
+            fields = np.empty(
+                (self.decomposition.local_positions.shape[0], 0), np.float32
+            )
+            fields_sizes = []
+        else:
+            fields, fields_sizes = self._resolve_fields(fields, dtype=np.float32)
+        averaged = self._resolve_averaged(averaged, fields_sizes)
+
+        # axes: coordinate plane; basis: tilted plane (non-periodic)
+        axes, basis = _resolve_plane_projection(plane_projection, self.dim)
+        plane = axes if basis is None else basis
+        if plane_center is not None and basis is None:
+            raise ValueError(
+                "'plane_center' is only used with a tilted 'plane_projection' "
+                "(basis vectors)"
+            )
+        if basis is not None and adaptive and structure_temp == "separable":
+            raise ValueError(
+                "separable kernels are not rotation-invariant: a tilted "
+                "'plane_projection' needs the 'isotropic' or 'covariant' "
+                "structure (or adaptive=False)"
+            )
+
+        if basis is not None:
+            idx_local, pos_temp, d_lens = self._tilted_plane_positions(
+                basis, extent, plane_center
+            )
+            periodic = False
+        elif extent is None:
+            if self.boxsize is None:
+                raise ValueError("Either 'boxsize' must be set or 'extent' provided")
+
+            box = np.atleast_1d(self.boxsize).astype(np.float32)
+            if box.size == 1:
+                box = np.repeat(box, self.dim)
+            domain_min, domain_max, periodic = (
+                np.zeros(self.dim, dtype=np.float32),
+                box,
+                bool(self.periodic),
+            )
+        else:
+            # an explicit extent always wins over boxsize: non-periodic grid
+            # spanning exactly [min, max] per axis, whether or not the cloud
+            # was built with a (periodic) boxsize
+            ext = np.asarray(extent, dtype=np.float32)
+            if ext.shape != (self.dim, 2):
+                raise ValueError(
+                    f"'extent' must have shape ({self.dim}, 2), got {ext.shape}"
+                )
+            if np.any(ext[:, 1] <= ext[:, 0]):
+                raise ValueError(
+                    f"'extent' needs max > min on every axis, got {ext.tolist()}"
+                )
+            domain_min, domain_max, periodic = ext[:, 0], ext[:, 1], False
+
+        if basis is None:
+            d_lens = domain_max - domain_min
+
+            # idx_local selects this rank's particles inside the extent.
+            # Without an extent every (wrapped) particle is inside, and
+            # slice(None) keeps all gathers below views instead of copies.
+            local_positions = self.decomposition.local_positions
+            if extent is None:
+                idx_local = slice(None)
+            else:
+                # column-wise: np.all(..., axis=1) over a length-D axis is
+                # pathologically slow in numpy
+                mask = np.ones(local_positions.shape[0], dtype=bool)
+                for d in range(self.dim):
+                    col = local_positions[:, d]
+                    mask &= (col >= domain_min[d]) & (col <= domain_max[d])
+                idx_local = slice(None) if mask.all() else np.flatnonzero(mask)
+            pos_temp = local_positions[idx_local]
+            if np.any(domain_min != 0):
+                pos_temp = pos_temp - domain_min
+        weights_temp = self.decomposition.local_weights[idx_local]
+        fields_temp = fields[idx_local]
+
+        if axes is not None:
+            # coordinate plane: keep the two axes
+            pos_temp = np.take(pos_temp, axes, axis=1)
+            d_lens = np.take(d_lens, axes).astype(np.float32)
+
+        # resolve deposition dimension and gridnums
+        dep_dim = pos_temp.shape[1]
+        gridnums_temp = self._resolve_gridnums(gridnums, dep_dim)
+
+        h = h_vals = h_vecs = None
+        if adaptive:
+            h, h_vals, h_vecs = self._prepare_deposition_smoothing(
+                structure_temp,
+                idx_local,
+                dep_dim,
+                plane,
+            )
+
+        deposit_kwargs = {
+            "particle_positions": pos_temp,
+            "particle_fields": fields_temp,
+            "particle_weights": weights_temp,
+            "boxsizes": d_lens,
+            "gridnums": gridnums_temp,
+            "adaptive": adaptive,
+            "structure": structure_temp,
+            "periodic": periodic,
+            "kernel_name": kernel_name_temp,
+            "integration_method": integration_method,
+            "eta_crit": eta_crit,
+        }
+        if plane is not None and structure_temp in (
+            "isotropic",
+            "covariant",
+        ):
+            # the line-of-sight integral of the 3D kernel; separable kernels
+            # and fixed-grid stencils project exactly as they are
+            deposit_kwargs["projected"] = True
+
+        if adaptive:
+            if structure_temp in ("separable", "isotropic"):
+                deposit_kwargs["particle_hsml"] = h
+            else:
+                deposit_kwargs["particle_hmat_eigvecs"] = h_vecs
+                deposit_kwargs["particle_hmat_eigvals"] = h_vals
+
+        return _PreparedDeposit(
+            kwargs=deposit_kwargs,
+            averaged=averaged,
+            fields_sizes=fields_sizes,
+            weights_only=weights_only,
+            index=idx_local,
+            plane=plane,
+        )
+
+    @staticmethod
+    def _finish_deposit(grids, prepared, return_weights):
+        """Average the summed grids where requested; the return value of `deposit`."""
+        fields_grid, weights_grid = grids
+
+        if prepared.weights_only:
+            return weights_grid
+
+        if fields_grid is not None:
+            for i, avg in enumerate(prepared.averaged):
+                if avg:
+                    fields_grid[i] /= weights_grid + 1e-10
+
+        return (fields_grid, weights_grid) if return_weights else fields_grid
+
     def deposit(
         self,
         fields: npt.ArrayLike | str | list[str] | None,
@@ -1878,138 +2068,23 @@ class PointCloud:
         only.
 
         """
-        kernel_name_temp, structure_temp = self._resolve_deposition_options(
-            adaptive, kernel_name, structure
+        prepared = self._prepare_deposit(
+            fields,
+            averaged,
+            gridnums,
+            extent=extent,
+            adaptive=adaptive,
+            kernel_name=kernel_name,
+            structure=structure,
+            plane_projection=plane_projection,
+            plane_center=plane_center,
+            integration_method=integration_method,
+            eta_crit=eta_crit,
         )
-        # fields=None: mass-only deposition (weights grid only, F=0 -- every
-        # backend kernel already skips its per-field loop for F=0).
-        weights_only = fields is None
-        if weights_only:
-            if np.any(averaged):
-                raise ValueError("'averaged' must be False when fields=None")
-            fields = np.empty(
-                (self.decomposition.local_positions.shape[0], 0), np.float32
-            )
-            fields_sizes = []
-        else:
-            fields, fields_sizes = self._resolve_fields(fields, dtype=np.float32)
-        averaged = self._resolve_averaged(averaged, fields_sizes)
-
-        # axes: coordinate plane; basis: tilted plane (non-periodic)
-        axes, basis = _resolve_plane_projection(plane_projection, self.dim)
-        plane = axes if basis is None else basis
-        if plane_center is not None and basis is None:
-            raise ValueError(
-                "'plane_center' is only used with a tilted 'plane_projection' "
-                "(basis vectors)"
-            )
-        if basis is not None and adaptive and structure_temp == "separable":
-            raise ValueError(
-                "separable kernels are not rotation-invariant: a tilted "
-                "'plane_projection' needs the 'isotropic' or 'covariant' "
-                "structure (or adaptive=False)"
-            )
-
-        if basis is not None:
-            idx_local, pos_temp, d_lens = self._tilted_plane_positions(
-                basis, extent, plane_center
-            )
-            periodic = False
-        elif extent is None:
-            if self.boxsize is None:
-                raise ValueError("Either 'boxsize' must be set or 'extent' provided")
-
-            box = np.atleast_1d(self.boxsize).astype(np.float32)
-            if box.size == 1:
-                box = np.repeat(box, self.dim)
-            domain_min, domain_max, periodic = (
-                np.zeros(self.dim, dtype=np.float32),
-                box,
-                bool(self.periodic),
-            )
-        else:
-            # an explicit extent always wins over boxsize: non-periodic grid
-            # spanning exactly [min, max] per axis, whether or not the cloud
-            # was built with a (periodic) boxsize
-            ext = np.asarray(extent, dtype=np.float32)
-            if ext.shape != (self.dim, 2):
-                raise ValueError(
-                    f"'extent' must have shape ({self.dim}, 2), got {ext.shape}"
-                )
-            if np.any(ext[:, 1] <= ext[:, 0]):
-                raise ValueError(
-                    f"'extent' needs max > min on every axis, got {ext.tolist()}"
-                )
-            domain_min, domain_max, periodic = ext[:, 0], ext[:, 1], False
-
-        if basis is None:
-            d_lens = domain_max - domain_min
-
-            # idx_local selects this rank's particles inside the extent.
-            # Without an extent every (wrapped) particle is inside, and
-            # slice(None) keeps all gathers below views instead of copies.
-            local_positions = self.decomposition.local_positions
-            if extent is None:
-                idx_local = slice(None)
-            else:
-                # column-wise: np.all(..., axis=1) over a length-D axis is
-                # pathologically slow in numpy
-                mask = np.ones(local_positions.shape[0], dtype=bool)
-                for d in range(self.dim):
-                    col = local_positions[:, d]
-                    mask &= (col >= domain_min[d]) & (col <= domain_max[d])
-                idx_local = slice(None) if mask.all() else np.flatnonzero(mask)
-            pos_temp = local_positions[idx_local]
-            if np.any(domain_min != 0):
-                pos_temp = pos_temp - domain_min
-        weights_temp = self.decomposition.local_weights[idx_local]
-        fields_temp = fields[idx_local]
-
-        if axes is not None:
-            # coordinate plane: keep the two axes
-            pos_temp = np.take(pos_temp, axes, axis=1)
-            d_lens = np.take(d_lens, axes).astype(np.float32)
-
-        # resolve deposition dimension and gridnums
-        dep_dim = pos_temp.shape[1]
-        gridnums_temp = self._resolve_gridnums(gridnums, dep_dim)
-
-        h = h_vals = h_vecs = None
-        if adaptive:
-            h, h_vals, h_vecs = self._prepare_deposition_smoothing(
-                structure_temp,
-                idx_local,
-                dep_dim,
-                plane,
-            )
-
-        deposit_kwargs = {
-            "particle_positions": pos_temp,
-            "particle_fields": fields_temp,
-            "particle_weights": weights_temp,
-            "boxsizes": d_lens,
-            "gridnums": gridnums_temp,
-            "adaptive": adaptive,
-            "structure": structure_temp,
-            "periodic": periodic,
-            "kernel_name": kernel_name_temp,
-            "integration_method": integration_method,
-            "eta_crit": eta_crit,
-        }
-        if plane is not None and structure_temp in (
-            "isotropic",
-            "covariant",
-        ):
-            # the line-of-sight integral of the 3D kernel; separable kernels
-            # and fixed-grid stencils project exactly as they are
-            deposit_kwargs["projected"] = True
-
-        if adaptive:
-            if structure_temp in ("separable", "isotropic"):
-                deposit_kwargs["particle_hsml"] = h
-            else:
-                deposit_kwargs["particle_hmat_eigvecs"] = h_vecs
-                deposit_kwargs["particle_hmat_eigvals"] = h_vals
+        deposit_kwargs = prepared.kwargs
+        structure_temp = deposit_kwargs["structure"]
+        kernel_name_temp = deposit_kwargs["kernel_name"]
+        gridnums_temp = deposit_kwargs["gridnums"]
 
         if self.verbose and self.rank == 0:
             structure_prefix = f"{structure_temp} " if structure_temp else ""
@@ -2046,14 +2121,4 @@ class PointCloud:
                 grids = execution._reduce_sum_to_root(self.comm, grids, root=root)
             else:
                 grids = execution._reduce_sum(self.comm, grids)
-        fields_grid, weights_grid = grids
-
-        if weights_only:
-            return weights_grid
-
-        if fields_grid is not None:
-            for i, avg in enumerate(averaged):
-                if avg:
-                    fields_grid[i] /= weights_grid + 1e-10
-
-        return (fields_grid, weights_grid) if return_weights else fields_grid
+        return self._finish_deposit(grids, prepared, return_weights)
