@@ -97,16 +97,31 @@ No changes to the analysis script are required: if `smudgy` detects more than on
 
 ### 1. Domain decomposition
 
-The point cloud is partitioned once, at construction. Only rank 0 reads the input arrays (`positions`, `weights`); the arguments are ignored on all other ranks. The particles are ordered along a [Hilbert curve](https://en.wikipedia.org/wiki/Hilbert_curve), which maps spatially close points to nearby indices, and the curve is cut into contiguous, count-balanced intervals, one per rank. The Hilbert keys and their sort are computed by Quadrants on rank 0, and each rank then receives only its own chunk, so the full dataset is never broadcast:
+The point cloud is partitioned once, at construction. Only rank 0 reads the input arrays (`positions`, `weights`); the arguments are ignored on all other ranks. The particles are ordered along a [Hilbert curve](https://en.wikipedia.org/wiki/Hilbert_curve), which maps spatially close points to nearby indices, and the curve is cut into contiguous, count-balanced intervals, one per rank. Rank 0 only hands out equal, unsorted chunks. Every rank then computes and sorts the Hilbert keys of its chunk, the ranks agree on the cut points by comparing particle counts, and each particle is sent directly to the rank that owns its interval:
 
 ```text
 Global particle set (rank 0)
-            │  Hilbert sort + split into equal-count chunks
+            │  equal-count chunks, input order
+            ▼
+    R0 | R1 | R2 | R3      each rank: Hilbert keys + sort
+            │  cut points, exchange between all ranks
             ▼
     R0 | R1 | R2 | R3      (spatially compact regions)
 ```
 
-Afterwards, `pc.positions` and `pc.weights` hold only the rank's own particles (in Hilbert order), and `pc.decomposition` ({py:class}`~smudgy.decomposition.DecompositionInfo`) records where they came from. Per-particle fields must be added via {py:meth}`~smudgy.pointcloud.PointCloud.add_fields`, which (again reading the full array on rank 0) splits them in the same way. A plain attribute assignment such as `pc.temperature = temperature` is *not* split, and `smudgy` warns when it detects one. The decomposition is not updated after construction, i.e. it is not possible to move particles and rebalance an existing point cloud.
+The set-up work and memory per rank thus shrink with the number of ranks, except for the input arrays on rank 0. If these do not fit into the memory of one rank, use {py:meth}`~smudgy.pointcloud.PointCloud.from_local`: every rank passes the particles it holds, e.g. the files it has read, in any order and number. Field values are then passed per rank as well:
+
+```python
+rank = MPI.COMM_WORLD.Get_rank()
+pos, mass, vel = read_my_part_of_the_snapshot(rank)   # this rank's particles only
+
+pc = sm.PointCloud.from_local(pos, weights=mass, boxsize=boxsize)
+pc.add_fields("velocity", vel)                        # same order as `pos`
+```
+
+Both ways give the same decomposition. The original particle order, used when collecting results, is that of the ranks' inputs joined in rank order.
+
+Afterwards, `pc.positions` and `pc.weights` hold only the rank's own particles (in Hilbert order), and `pc.decomposition` ({py:class}`~smudgy.decomposition.DecompositionInfo`) records where they came from. Per-particle fields must be added via {py:meth}`~smudgy.pointcloud.PointCloud.add_fields`, which (again reading the full array on rank 0, or each rank's own values after `from_local`) sends them the same way as the particles. A plain attribute assignment such as `pc.temperature = temperature` is *not* split, and `smudgy` warns when it detects one. The decomposition is not updated after construction, i.e. it is not possible to move particles and rebalance an existing point cloud.
 
 ### 2. Ghost particles and neighbour search
 
