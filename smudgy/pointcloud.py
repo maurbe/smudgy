@@ -3,7 +3,9 @@
 MPI model: the constructor distributes the particles over the ranks of
 ``MPI.COMM_WORLD`` (Hilbert-curve domain decomposition). Every method is a
 collective call. Inputs given as full arrays (positions, field values, query
-positions) are read on rank 0 only; per-particle results are rank-local and
+positions) are read on rank 0 only, except on a cloud built with
+:meth:`PointCloud.from_local`, where every rank passes its own particles and
+field values. Per-particle results are rank-local and
 are collected with :meth:`PointCloud.get`, :meth:`PointCloud.gather_particles`
 or :meth:`PointCloud.gather_queries`.
 """
@@ -29,6 +31,7 @@ from .backend.numpy.tensor_utils import _fix_eigvec_sign
 from .backend.quadrants import init as quadrants_init
 from .decomposition import (
     QueryRouting,
+    hilbert_decompose,
     hilbert_partition_and_scatter,
     route_query_positions,
 )
@@ -206,6 +209,99 @@ class PointCloud:
         )
         self._init_state(dim, boxsize)
 
+    @classmethod
+    def from_local(
+        cls,
+        positions: npt.NDArray[np.floating],
+        weights: npt.NDArray[np.floating] | None = None,
+        boxsize: float | Sequence[float] | None = None,
+        verbose: bool = True,
+        backend: str = "quadrants",
+        **kwargs,
+    ) -> "PointCloud":
+        """Build a point cloud from particles that are already spread over the ranks.
+
+        Collective call. Unlike the constructor, which reads all particles on
+        rank 0, every rank passes the particles it holds (e.g. its part of the
+        snapshot files), so no rank ever needs memory for the full cloud. The
+        particles are then redistributed as usual.
+
+        The original particle order (:meth:`get`, :meth:`gather_particles`) is
+        that of all ranks' inputs, concatenated in rank order.
+        :meth:`add_fields` takes every rank's own values, in the order of the
+        `positions` passed here.
+
+        Parameters
+        ----------
+        positions : npt.NDArray[np.floating]
+            Positions of this rank's particles, shape (N_input, D), in any
+            order and number. Ranks without particles pass shape (0, D).
+        weights : npt.NDArray[np.floating] | None
+            Weights of this rank's particles, shape (N_input,). If None, unit
+            weights are used.
+        boxsize : float or Sequence[float], optional
+            Periodic box size(s), identical on every rank. If None, no
+            periodicity is used.
+        verbose, backend, **kwargs
+            See :class:`PointCloud`.
+
+        Returns
+        -------
+        PointCloud
+            The point cloud, holding this rank's share of the particles.
+        """
+        self = cls.__new__(cls)
+        self._init_runtime(verbose, backend, **kwargs)
+
+        try:
+            positions = np.array(positions, dtype=np.float32, order="C")
+            if weights is not None:
+                weights = np.array(weights, dtype=np.float32, order="C")
+            error_msg = _input_error(positions, weights, boxsize)
+        except (TypeError, ValueError) as err:
+            error_msg = str(err)
+        self._raise_together(error_msg)
+
+        dim = positions.shape[1]
+        box = _resolve_boxsize(boxsize, dim)
+        signature = (dim, None if box is None else tuple(box.tolist()))
+        if len(set(self.comm.allgather(signature))) > 1:
+            raise ValueError(
+                "All ranks must pass positions of the same dimension and the "
+                f"same 'boxsize'; rank {self.rank} has {signature}"
+            )
+
+        if box is None:
+            domain_min = positions.min(axis=0, initial=np.inf)
+            domain_max = positions.max(axis=0, initial=-np.inf)
+            self.comm.Allreduce(MPI.IN_PLACE, domain_min, op=MPI.MIN)
+            self.comm.Allreduce(MPI.IN_PLACE, domain_max, op=MPI.MAX)
+            if np.any(domain_min > domain_max):
+                raise ValueError(_NO_DOMAIN)
+        else:
+            domain_min, domain_max = np.zeros(dim, np.float32), box.astype(np.float32)
+
+        if weights is None:
+            weights = np.ones(positions.shape[0], dtype=np.float32)
+        self.decomposition = hilbert_decompose(
+            self.comm,
+            positions,
+            weights,
+            domain_min=domain_min,
+            domain_max=domain_max,
+            periodic=box is not None,
+        )
+        self._init_state(dim, box, local_input=True)
+        return self
+
+    def _raise_together(self, error_msg: str | None) -> None:
+        """Raise a ValueError on every rank if any rank passes an error message."""
+        messages = [error_msg] if self.size == 1 else self.comm.allgather(error_msg)
+        for rank, message in enumerate(messages):
+            if message is not None:
+                where = f" (on rank {rank})" if self.size > 1 else ""
+                raise ValueError(message + where)
+
     def _init_runtime(self, verbose, backend, **kwargs) -> None:
         """Set up the communicator and the backend (first step of construction)."""
         self.verbose = verbose
@@ -216,8 +312,9 @@ class PointCloud:
             print(f"[smudgy] Using {self.size} MPI rank{'s' if self.size > 1 else ''}")
         self.set_backend(backend, **kwargs)
 
-    def _init_state(self, dim, boxsize) -> None:
+    def _init_state(self, dim, boxsize, local_input=False) -> None:
         """Set all remaining attributes from ``self.decomposition`` (last step)."""
+        self._local_input = local_input  # built by from_local: see add_fields
         self.dim = dim
         self.periodic = boxsize is not None
         self.boxsize = boxsize
@@ -1094,24 +1191,25 @@ class PointCloud:
         values : array_like or list of array_like
             Field values in the original particle order, each of shape (N,)
             or (N, num_components) with N the *global* particle count. Only
-            read on rank 0 (other ranks may pass None).
+            read on rank 0 (other ranks may pass None). On a cloud built with
+            :meth:`from_local`, every rank instead passes the values of the
+            particles it passed there, in the same order.
         """
+        reads_values = self.rank == 0 or self._local_input
         # Several fields: decided by `names` alone (identical on every rank);
-        # `values` is only checked on rank 0, where it is read.
+        # `values` is only checked where it is read.
         if isinstance(names, (list, tuple)):
             error_msg = None
-            if self.rank == 0 and (
+            if reads_values and (
                 not isinstance(values, (list, tuple)) or len(values) != len(names)
             ):
                 error_msg = (
                     "For several fields, 'values' must be a list/tuple with one "
                     "array per name."
                 )
-            error_msg = execution._bcast(self.comm, error_msg)
-            if error_msg is not None:
-                raise ValueError(error_msg)
+            self._raise_together(error_msg)
             for i, name in enumerate(names):
-                self.add_fields(name, values[i] if self.rank == 0 else None)
+                self.add_fields(name, values[i] if reads_values else None)
             return
 
         name = names
@@ -1122,33 +1220,39 @@ class PointCloud:
                 f"'{name}' is an existing PointCloud attribute and cannot be "
                 "used as a field name."
             )
-        # values are read and checked on rank 0; every rank raises together
-        if self.rank == 0:
-            values = np.asarray(values)
-            n_total = int(self.decomposition.counts.sum())
-            shape_ok = values.shape[0] == n_total
-            error_msg = (
-                None
-                if shape_ok
-                else f"Length of '{name}' ({values.shape[0]}) must match "
-                f"number of points ({n_total})"
-            )
-        else:
-            shape_ok = error_msg = None
-
-        shape_ok, error_msg = execution._bcast(
-            self.comm, (shape_ok, error_msg) if self.rank == 0 else None
-        )
-        if not shape_ok:
-            raise ValueError(error_msg)
-
+        # checked where they are read; every rank raises together
         route = self.decomposition.route
+        error_msg = None
+        if reads_values:
+            values = np.asarray(values)
+            n_expected = (
+                int(route.input_counts[self.rank])
+                if self._local_input and route is not None
+                else int(self.decomposition.counts.sum())
+            )
+            if values.ndim == 0 or values.shape[0] != n_expected:
+                n_found = values.shape[0] if values.ndim else "scalar"
+                error_msg = (
+                    f"Length of '{name}' ({n_found}) must match number of "
+                    f"points ({n_expected})"
+                )
+        self._raise_together(error_msg)
+
         if route is None:  # single rank: input order kept
             values_local = np.array(values, dtype=np.float32, order="C")
         else:
-            chunk = execution._scatterv_rows(
-                self.comm, values, route.input_counts, dtype=np.float32
-            )
+            if self._local_input:
+                row_shapes = set(self.comm.allgather(values.shape[1:]))
+                if len(row_shapes) > 1:
+                    raise ValueError(
+                        f"'{name}' must have the same number of components on "
+                        f"every rank, found row shapes {sorted(row_shapes)}"
+                    )
+                chunk = np.asarray(values, dtype=np.float32)
+            else:
+                chunk = execution._scatterv_rows(
+                    self.comm, values, route.input_counts, dtype=np.float32
+                )
             values_local = route.apply(self.comm, chunk)
 
         if self.rank == 0 and hasattr(self, name):
