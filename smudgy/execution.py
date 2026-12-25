@@ -196,24 +196,37 @@ def _bcast(comm, obj, root=0):
     return comm.bcast(obj, root=root)
 
 
-def _scatterv_rows(comm, arr, counts, root=0):
+def _scatterv_rows(comm, arr, counts, root=0, dtype=None):
     """Scatter consecutive row blocks of `arr` from `root`: ``counts[r]`` rows to rank r.
 
     `arr` is only read on `root`; `counts` must be identical on every rank.
-    Returns this rank's ``(counts[rank], *arr.shape[1:])`` block.
+    With `dtype` (also only read on `root`), each block is converted right
+    before it is sent, so `root` never holds a converted copy of all rows.
+    Returns this rank's ``(counts[rank], *arr.shape[1:])`` block, never a view
+    of `arr`. Point-to-point messages of at most ``_MAX_COUNT`` elements: the
+    int32 displacements of ``Scatterv`` would limit the size of `arr`.
     """
     rank = comm.Get_rank()
     row_shape, dtype = comm.bcast(
-        (arr.shape[1:], arr.dtype) if rank == root else None, root=root
+        (arr.shape[1:], np.dtype(arr.dtype if dtype is None else dtype))
+        if rank == root
+        else None,
+        root=root,
     )
     counts = np.asarray(counts, dtype=np.int64)
-    local_arr = np.empty((int(counts[rank]), *row_shape), dtype=dtype)
+    if rank != root:
+        local_arr = np.empty((int(counts[rank]), *row_shape), dtype=dtype)
+        for chunk in _chunks(local_arr.reshape(-1)):
+            comm.Recv(chunk, source=root)
+        return local_arr
 
-    send = None
-    if rank == root:
-        sendcounts = counts * _row_size(row_shape)
-        send = [np.ascontiguousarray(arr), (sendcounts, _displacements(sendcounts))]
-    comm.Scatterv(send, local_arr, root=root)
+    for r, first in enumerate(_displacements(counts)):
+        rows = arr[first : first + counts[r]]
+        if r == root:
+            local_arr = np.array(rows, dtype=dtype, order="C")
+        else:
+            for chunk in _chunks(np.ascontiguousarray(rows, dtype=dtype).reshape(-1)):
+                comm.Send(chunk, dest=r)
     return local_arr
 
 
@@ -233,38 +246,51 @@ def _alltoallv_rows(comm, send_rows, send_counts, recv_counts):
     :func:`_alltoall_counts`. Every rank must pass the same row shape and
     dtype, also when it sends no rows. Returns the received rows, grouped by
     source rank.
+
+    The int32 counts and displacements of ``Alltoallv`` are in units of whole
+    rows, so only the rows *per rank* are limited (to 2**31), not the elements.
     """
     send_counts = np.asarray(send_counts, dtype=np.int64)
     recv_counts = np.asarray(recv_counts, dtype=np.int64)
-    row_shape = send_rows.shape[1:]
-    row_size = _row_size(row_shape)
-    sendcounts = send_counts * row_size
-    recvcounts = recv_counts * row_size
+    row_shape, dtype = send_rows.shape[1:], send_rows.dtype
 
-    recv_rows = np.empty((int(recv_counts.sum()), *row_shape), dtype=send_rows.dtype)
-    comm.Alltoallv(
-        [np.ascontiguousarray(send_rows), (sendcounts, _displacements(sendcounts))],
-        [recv_rows, (recvcounts, _displacements(recvcounts))],
-    )
+    recv_rows = np.empty((int(recv_counts.sum()), *row_shape), dtype=dtype)
+    row_type = MPI.BYTE.Create_contiguous(_row_size(row_shape) * dtype.itemsize)
+    row_type.Commit()
+    try:
+        comm.Alltoallv(
+            [
+                np.ascontiguousarray(send_rows),
+                (send_counts, _displacements(send_counts)),
+                row_type,
+            ],
+            [recv_rows, (recv_counts, _displacements(recv_counts)), row_type],
+        )
+    finally:
+        row_type.Free()
     return recv_rows
 
 
 def _gatherv_rows(comm, local_rows, root=0):
-    """Concatenate every rank's rows (rank order) on `root`; None elsewhere."""
-    rank = comm.Get_rank()
-    local_rows = np.ascontiguousarray(local_rows)
-    row_shape = local_rows.shape[1:]
+    """Concatenate every rank's rows (rank order) on `root`; None elsewhere.
+
+    Point-to-point messages, for the same reason as :func:`_scatterv_rows`.
+    """
     counts = comm.gather(local_rows.shape[0], root=root)
+    if comm.Get_rank() != root:
+        for chunk in _chunks(np.ascontiguousarray(local_rows).reshape(-1)):
+            comm.Send(chunk, dest=root)
+        return None
 
-    recv_spec = recv_buf = None
-    if rank == root:
-        counts = np.asarray(counts, dtype=np.int64)
-        recvcounts = counts * _row_size(row_shape)
-        recv_buf = np.empty((int(counts.sum()), *row_shape), dtype=local_rows.dtype)
-        recv_spec = [recv_buf, (recvcounts, _displacements(recvcounts))]
-
-    comm.Gatherv(local_rows, recv_spec, root=root)
-    return recv_buf
+    gathered = np.empty((sum(counts), *local_rows.shape[1:]), dtype=local_rows.dtype)
+    for r, first in enumerate(_displacements(counts)):
+        block = gathered[first : first + counts[r]]
+        if r == root:
+            block[...] = local_rows
+        else:
+            for chunk in _chunks(block.reshape(-1)):
+                comm.Recv(chunk, source=r)
+    return gathered
 
 
 def _gather_to_root(comm, global_index, local_array, n_total, root=0):
