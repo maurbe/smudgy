@@ -36,6 +36,7 @@ Documentation = "https://smudgy.readthedocs.io/en/latest/start/quickstart.html"
 
 [project.optional-dependencies]
 test = ["pytest", "pytest-timeout"]
+jax = ["jax>=0.8"]
 
 [tool.setuptools.packages.find]
 where = ["."]

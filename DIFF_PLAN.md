@@ -2,7 +2,7 @@
 
 Delete when §D is merged. Branch `dev_diff`, created from `dev-mpi-decomp` @ 9a93354. Written 2026-12-25.
 Replaces the approach in TODO §D where the two differ (see "Changes to TODO §D").
-Status: decisions taken (section 6); phases 0-3, step 14 and phase 5 done (2026-12-26); steps 9 and 13 are optional; next: phase 6 (JAX, PyTorch).
+Status: decisions taken (section 6); phases 0-3, step 14 and phase 5 done (2026-12-26); steps 9 and 13 are optional; phase 6: JAX done; next: PyTorch.
 
 ## 1. Summary
 
@@ -195,7 +195,13 @@ One commit per step. Each step: full test suite, golden snapshot unchanged, fini
     Not run on a cluster or with several GPUs yet.
 
 **Phase 6: users**
-16. PyTorch / JAX wrapper, tutorial (recover positions from a map), docs, merge into `dev`.
+16. **JAX done** (`smudgy.diff.jax`, extra `smudgy[jax]`, tested with JAX 0.8.0 and 0.12.2). Pure functions of the particle arrays for
+    `jax.grad`, `jit`, `vmap` (sequential), via `pure_callback` + `custom_vjp`. `_functional.py` holds the part without JAX: it keeps
+    the last 2 point clouds and 8 pullbacks, found by comparing the input arrays, so one step needs one neighbour search and
+    the backward pass does not repeat the forward one. Overhead over `smudgy.diff`: within the timing noise (≤ 10 %, 1e6 particles).
+    Single rank only.
+17. PyTorch wrapper, on top of `_functional.py`.
+18. Tutorial (recover positions from a map), docs, merge into `dev`.
 
 ## 8. Tests
 
