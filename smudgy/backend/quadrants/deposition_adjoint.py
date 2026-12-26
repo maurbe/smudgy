@@ -15,13 +15,18 @@ from .._common import as_f32, check_fixed_grid_kernel, plane_basis
 from . import check_index_limits
 from .deposition import (
     _FIXED_STENCILS,
-    _QUADRATURE_TABLES,
     _box_count,
     _brick_index,
     _grid_spec,
+    _last_axis_norm2,
     _load_grid_spec,
+    _next_cell,
     _next_offset,
+    _quadrature_lines,
     _round_up_stencil,
+    _row_chords,
+    _row_extents,
+    _row_index,
 )
 from .kernels import (
     _separable_integrate_1d,
@@ -538,13 +543,156 @@ def _sample_table_adjoint(
     grad_weights[p] = grad_w
 
 
+@qd.func
+def _quadrature_adjoint(
+    evaluate_fn: qd.template(),
+    gradient_fn: qd.template(),
+    quad_lines: qd.template(),
+    dim: qd.template(),
+    support: qd.f32,
+    periodic: qd.template(),
+    lo,
+    ext,
+    x_cell,
+    M,
+    cell_size,
+    N,
+    off,
+    p,
+    w_particle: qd.f32,
+    fields: qd.template(),
+    cot_fields: qd.template(),
+    cot_weights: qd.template(),
+    grad_fields: qd.template(),
+    grad_weights: qd.template(),
+):
+    """Quadrature gradients of particle `p`: fields and weights, sums for the others.
+
+    Row by row, as :func:`.deposition._quadrature_deposit`. With the cell
+    integrals I_c, ``T = sum_c I_c``, the combined cotangent g_c and its mean
+    ``A = sum_c g_c I_c / T``, and xi = M (x - x_node), q = |xi|, returns
+
+    - valid: whether T > 0; nothing is written otherwise
+    - d_xi: ``weight / T * sum_c (g_c - A) sum_nodes W'(q) / q * xi``
+    - d_xi2: the same sum with the matrix ``xi xi^T`` instead of xi
+
+    On a line of nodes, xi = xi_min + b t: the sums over t of W'/q, t W'/q and
+    t^2 W'/q are accumulated along the row, the vectors only enter once per row.
+    """
+    axis = qd.static(dim - 1)
+    n_lines = qd.static(len(quad_lines))
+    b2 = _last_axis_norm2(M, dim)
+    k_max = lo[axis] + ext[axis] - 1
+    n0, n1 = _row_extents(ext, dim)
+
+    total = 0.0  # sum_c I_c
+    total_g = 0.0  # sum_c g_c I_c
+    # cotangents are taken relative to that of one cell: A drops out of
+    # g_c - A, and a large common offset would cost float32 digits
+    g_ref = 0.0
+    sum_xi = qd.Vector.zero(qd.f32, dim)
+    sum_xi_g = qd.Vector.zero(qd.f32, dim)
+    sum_xi2 = qd.Matrix.zero(qd.f32, dim, dim)
+    sum_xi2_g = qd.Matrix.zero(qd.f32, dim, dim)
+
+    for i in range(n0):
+        for j in range(n1):
+            row = _row_index(lo, i, j, dim)
+            xi_min, q2_min, shift, first, last = _row_chords(
+                quad_lines,
+                dim,
+                M,
+                support,
+                x_cell,
+                cell_size,
+                row,
+                lo[axis],
+                k_max,
+            )
+            if first <= last:
+                row[axis] = first
+                cell = qd.Vector.zero(qd.i32, dim)
+                for d in qd.static(range(dim)):
+                    c, _ok = _brick_index(row[d], N[d], off[d], periodic)
+                    cell[d] = c
+                # sums over the row of t^n W'/q (rows n) per line of nodes
+                moments = qd.Matrix.zero(qd.f32, 3, n_lines)
+                moments_g = qd.Matrix.zero(qd.f32, 3, n_lines)
+                for k in range(first, last + 1):
+                    share = 0.0
+                    slopes = qd.Matrix.zero(qd.f32, 3, n_lines)
+                    for m in qd.static(range(n_lines)):
+                        for node in qd.static(quad_lines[m][1]):  # (offset, weight)
+                            t = (x_cell[axis] - (k + node[0])) * cell_size[axis]
+                            t += shift[m]
+                            q = qd.sqrt(q2_min[m] + b2 * t * t)
+                            shape = evaluate_fn(q, dim)
+                            if shape > 0.0:
+                                share += node[1] * shape
+                                if q > 0.0:
+                                    slope = gradient_fn(q, qd.Vector([1.0]), dim)[0]
+                                    slope *= node[1] / q
+                                    slopes[0, m] += slope
+                                    slopes[1, m] += slope * t
+                                    slopes[2, m] += slope * t * t
+                    if share > 0.0:
+                        g = _combined_cotangent(
+                            cot_fields, cot_weights, fields, p, cell
+                        )
+                        if total == 0.0:
+                            g_ref = g
+                        g -= g_ref
+                        total += share
+                        total_g += g * share
+                        moments += slopes
+                        moments_g += g * slopes
+                        for f in range(fields.shape[1]):
+                            # plain store: only this iteration writes row p
+                            grad_fields[p, f] = (
+                                grad_fields[p, f] + share * cot_fields[cell, f]
+                            )
+                    cell[axis] = _next_cell(cell[axis], N[axis], periodic)
+
+                for m in qd.static(range(n_lines)):
+                    for a in qd.static(range(dim)):
+                        xi_a, b_a = xi_min[a, m], M[a, axis]
+                        sum_xi[a] += xi_a * moments[0, m] + b_a * moments[1, m]
+                        sum_xi_g[a] += xi_a * moments_g[0, m] + b_a * moments_g[1, m]
+                        for c in qd.static(range(dim)):
+                            xi_c, b_c = xi_min[c, m], M[c, axis]
+                            cross = xi_a * b_c + b_a * xi_c
+                            sum_xi2[a, c] += (
+                                xi_a * xi_c * moments[0, m]
+                                + cross * moments[1, m]
+                                + b_a * b_c * moments[2, m]
+                            )
+                            sum_xi2_g[a, c] += (
+                                xi_a * xi_c * moments_g[0, m]
+                                + cross * moments_g[1, m]
+                                + b_a * b_c * moments_g[2, m]
+                            )
+
+    valid = total > 0.0
+    d_xi = qd.Vector.zero(qd.f32, dim)
+    d_xi2 = qd.Matrix.zero(qd.f32, dim, dim)
+    if valid:
+        mean_g = total_g / total
+        scale = w_particle / total
+        grad_weights[p] = g_ref + mean_g
+        for f in range(fields.shape[1]):
+            grad_fields[p, f] = scale * grad_fields[p, f]
+        d_xi = scale * (sum_xi_g - mean_g * sum_xi)
+        d_xi2 = scale * (sum_xi2_g - mean_g * sum_xi2)
+    return valid, d_xi, d_xi2
+
+
 @qd.kernel
 def _isotropic_adjoint(
     evaluate_fn: qd.template(),
     gradient_fn: qd.template(),
     kernel_support: qd.f32,
     dim: qd.template(),
-    quad_points: qd.template(),
+    quad_lines: qd.template(),
     periodic: qd.template(),
     eta_crit: qd.f32,
     positions: qd.types.ndarray(dtype=qd.f32, ndim=2),  # (N, D)
@@ -567,9 +715,9 @@ def _isotropic_adjoint(
 ):
     """Adjoint of :func:`.deposition._isotropic`, with the same two branches.
 
-    Quadrature: the particle's share of cell c is ``I_c / T`` with
-    ``T = sum_c I_c``. With the combined cotangent g_c and its mean
-    ``A = sum_c g_c I_c / T``, the gradients are
+    Quadrature (:func:`_quadrature_adjoint`): the particle's share of cell c is
+    ``I_c / T`` with ``T = sum_c I_c``. With the combined cotangent g_c and its
+    mean ``A = sum_c g_c I_c / T``, the gradients are
 
     - weights: ``A``
     - field f: ``weight / T * sum_c cot_fields_cf I_c``
@@ -644,63 +792,36 @@ def _isotropic_adjoint(
                 lo[d] = i_min
                 ext[d] = i_max - i_min + 1
 
-            total = 0.0  # sum_c I_c
-            total_g = 0.0  # sum_c g_c I_c
-            sum_dx = qd.Vector.zero(qd.f32, dim)  # sum_c dI_c/dx
-            sum_dx_g = qd.Vector.zero(qd.f32, dim)
-            sum_dh = 0.0
-            sum_dh_g = 0.0
-            # cotangents are taken relative to that of one cell: A drops out of
-            # g_c - A, and a large common offset would cost float32 digits
-            g_ref = 0.0
-            s = qd.Vector.zero(qd.i32, dim)
-            for k in range(_box_count(ext, dim)):
-                cell = qd.Vector.zero(qd.i32, dim)
+            M = qd.Matrix.zero(qd.f32, dim, dim)
+            for d in qd.static(range(dim)):
+                M[d, d] = 1.0 / h
+            valid, d_xi, d_xi2 = _quadrature_adjoint(
+                evaluate_fn,
+                gradient_fn,
+                quad_lines,
+                dim,
+                kernel_support,
+                periodic,
+                lo,
+                ext,
+                x_cell,
+                M,
+                cs,
+                N,
+                off,
+                p,
+                w_particle,
+                fields,
+                cot_fields,
+                cot_weights,
+                grad_fields,
+                grad_weights,
+            )
+            if valid:
                 for d in qd.static(range(dim)):
-                    c, _ok = _brick_index(lo[d] + s[d], N[d], off[d], periodic)
-                    cell[d] = c
-
-                share = 0.0  # I_c, dI_c/dx and dI_c/dh
-                dshare_dx = qd.Vector.zero(qd.f32, dim)
-                dshare_dh = 0.0
-                for qp in qd.static(quad_points):  # (offset per axis..., weight)
-                    r_vec = qd.Vector.zero(qd.f32, dim)
-                    r2 = 0.0
-                    for d in qd.static(range(dim)):
-                        r_vec[d] = (x_cell[d] - (lo[d] + s[d] + qp[d])) * cs[d]
-                        r2 += r_vec[d] * r_vec[d]
-                    r = qd.sqrt(r2)
-                    q = r / h
-                    share += qp[dim] * evaluate_fn(q, dim)
-                    slope = qp[dim] * gradient_fn(q, qd.Vector([1.0]), dim)[0]
-                    if r > 0.0:
-                        dshare_dx += slope / (r * h) * r_vec
-                    dshare_dh -= slope * q / h
-
-                g = _combined_cotangent(cot_fields, cot_weights, fields, p, cell)
-                if k == 0:
-                    g_ref = g
-                g -= g_ref
-                total += share
-                total_g += g * share
-                sum_dx += dshare_dx
-                sum_dx_g += g * dshare_dx
-                sum_dh += dshare_dh
-                sum_dh_g += g * dshare_dh
-                for f in range(fields.shape[1]):
-                    grad_fields[p, f] = grad_fields[p, f] + share * cot_fields[cell, f]
-                s = _next_offset(s, ext, dim)
-
-            if total > 0.0:
-                mean_g = total_g / total
-                scale = w_particle / total
-                grad_weights[p] = g_ref + mean_g
-                for d in qd.static(range(dim)):
-                    grad_positions[p, d] = scale * (sum_dx_g[d] - mean_g * sum_dx[d])
+                    grad_positions[p, d] = d_xi[d] / h  # dq/dx = xi / (q h)
                 if not clamped:
-                    grad_h[p] = scale * (sum_dh_g - mean_g * sum_dh)
-                for f in range(fields.shape[1]):
-                    grad_fields[p, f] = scale * grad_fields[p, f]
+                    grad_h[p] = -d_xi2.trace() / h  # dq/dh = -q / h
 
 
 # =============================================================================
@@ -712,7 +833,7 @@ def _covariant_adjoint(
     gradient_fn: qd.template(),
     kernel_support: qd.f32,
     dim: qd.template(),
-    quad_points: qd.template(),
+    quad_lines: qd.template(),
     periodic: qd.template(),
     eta_crit: qd.f32,
     positions: qd.types.ndarray(dtype=qd.f32, ndim=2),  # (N, D)
@@ -800,86 +921,60 @@ def _covariant_adjoint(
         use_samples = eta < eta_crit or degenerate
 
         if not use_samples:
-            # sums as in _isotropic_adjoint; dH in the principal frame
-            total = 0.0
-            total_g = 0.0
-            sum_dx = qd.Vector.zero(qd.f32, dim)
-            sum_dx_g = qd.Vector.zero(qd.f32, dim)
-            sum_dH = qd.Matrix.zero(qd.f32, dim, dim)
-            sum_dH_g = qd.Matrix.zero(qd.f32, dim, dim)
-            g_ref = 0.0
-            s = qd.Vector.zero(qd.i32, dim)
-            for k in range(_box_count(ext, dim)):
-                share = 0.0
-                dshare_dx = qd.Vector.zero(qd.f32, dim)
-                dshare_dH = qd.Matrix.zero(qd.f32, dim, dim)
-                for qp in qd.static(quad_points):  # (offset per axis..., weight)
-                    xi = qd.Vector.zero(qd.f32, dim)
-                    for d in qd.static(range(dim)):
-                        r_d = (x_cell[d] - (lo[d] + s[d] + qp[d])) * cs[d]
-                        for c in qd.static(range(dim)):
-                            xi[c] += E[d, c] * r_d
-                    q2 = 0.0
-                    for c in qd.static(range(dim)):
-                        xi[c] /= ev[c]
-                        q2 += xi[c] * xi[c]
-                    q = qd.sqrt(q2)
-                    if q < kernel_support:  # the box has many cells outside
-                        share += qp[dim] * evaluate_fn(q, dim)
-                        if q > 0.0:
-                            slope = (
-                                qp[dim] * gradient_fn(q, qd.Vector([1.0]), dim)[0] / q
-                            )
-                            for a in qd.static(range(dim)):
-                                dshare_dx[a] += slope * xi[a] / ev[a]
-                                for b in qd.static(range(dim)):
-                                    dshare_dH[a, b] -= slope * xi[a] * xi[b] / ev[a]
-
-                if share > 0.0:
-                    cell = qd.Vector.zero(qd.i32, dim)
-                    for d in qd.static(range(dim)):
-                        c, _ok = _brick_index(lo[d] + s[d], N[d], off[d], periodic)
-                        cell[d] = c
-                    g = _combined_cotangent(cot_fields, cot_weights, fields, p, cell)
-                    if total == 0.0:
-                        g_ref = g
-                    g -= g_ref
-                    total += share
-                    total_g += g * share
-                    sum_dx += dshare_dx
-                    sum_dx_g += g * dshare_dx
-                    sum_dH += dshare_dH
-                    sum_dH_g += g * dshare_dH
-                    for f in range(fields.shape[1]):
-                        grad_fields[p, f] = (
-                            grad_fields[p, f] + share * cot_fields[cell, f]
-                        )
-                s = _next_offset(s, ext, dim)
-
-            if total > 0.0:
-                mean_g = total_g / total
-                scale = w_particle / total
-                grad_weights[p] = g_ref + mean_g
-                for f in range(fields.shape[1]):
-                    grad_fields[p, f] = scale * grad_fields[p, f]
-                g_x = E @ (scale * (sum_dx_g - mean_g * sum_dx))
-                G = scale * (sum_dH_g - mean_g * sum_dH)
+            M = qd.Matrix.zero(qd.f32, dim, dim)  # diag(ev)^-1 E^T
+            for c in qd.static(range(dim)):
+                for d in qd.static(range(dim)):
+                    M[c, d] = E[d, c] / ev[c]
+            valid, d_xi, d_xi2 = _quadrature_adjoint(
+                evaluate_fn,
+                gradient_fn,
+                quad_lines,
+                dim,
+                kernel_support,
+                periodic,
+                lo,
+                ext,
+                x_cell,
+                M,
+                cs,
+                N,
+                off,
+                p,
+                w_particle,
+                fields,
+                cot_fields,
+                cot_weights,
+                grad_fields,
+                grad_weights,
+            )
+            if valid:
+                g_x = M.transpose() @ d_xi
+                G = qd.Matrix.zero(qd.f32, dim, dim)  # in the principal frame
+                for a in qd.static(range(dim)):
+                    for b in qd.static(range(dim)):
+                        G[a, b] = -d_xi2[a, b] / ev[a]
+                # H_capped = H max_support / ev_max: the largest semi-axis only
+                # changes the shape, not the size
+                along = 0.0
                 if cap < 1.0:
-                    # H_capped = H max_support / ev_max: the largest semi-axis
-                    # only changes the shape, not the size
-                    along = 0.0
                     for c in qd.static(range(dim)):
                         along += G[c, c] * ev[c] / ev_max
-                    G *= cap
-                    for c in qd.static(range(dim)):
-                        if c == c_max:
-                            G[c, c] -= along
-                G = E @ G @ E.transpose()
-                G = 0.5 * (G + G.transpose())
+                # Every step gets a new matrix. Updating G in place gave wrong
+                # results with the optimiser of Quadrants 1.5, which drops some
+                # updates (G *= cap in 1D, G = E @ G @ E.transpose()).
+                G_cap = qd.Matrix.zero(qd.f32, dim, dim)
+                for a in qd.static(range(dim)):
+                    for b in qd.static(range(dim)):
+                        on_largest = 0.0
+                        if qd.static(a == b):
+                            on_largest = qd.select(a == c_max, along, 0.0)
+                        G_cap[a, b] = cap * G[a, b] - on_largest
+                G_grid = E @ G_cap @ E.transpose()
+                G_sym = 0.5 * (G_grid + G_grid.transpose())
                 for d in qd.static(range(dim)):
                     grad_positions[p, d] = g_x[d]
                     for c in qd.static(range(dim)):
-                        grad_hmat[p, d, c] = G[d, c]
+                        grad_hmat[p, d, c] = G_sym[d, c]
             else:  # thinner than the quadrature points' spacing
                 use_samples = True
 
@@ -1002,7 +1097,7 @@ def deposit_radial_vjp(
             kspec.gradient,
             kspec.support,
             dim,
-            _QUADRATURE_TABLES[dim][integration_method],
+            _quadrature_lines(dim, integration_method),
             bool(periodic),
             float(eta_crit),
             positions,
