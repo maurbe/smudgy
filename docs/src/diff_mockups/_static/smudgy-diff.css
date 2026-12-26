@@ -1,0 +1,257 @@
+/* Gradient widgets; reuses the smd-* controls of smudgy-demo.css. */
+body {
+    --smudgy-up: #2a6fd0;       /* raising the input raises the result */
+    --smudgy-down: #d6403f;     /* raising the input lowers the result */
+    --smudgy-zero: #d5d8e0;
+    --smudgy-mark: #1f2330;
+}
+body[data-theme="dark"] {
+    --smudgy-up: #5b9cf5;
+    --smudgy-down: #f0706c;
+    --smudgy-zero: #3c3f4e;
+    --smudgy-mark: #f2f4f8;
+}
+@media (prefers-color-scheme: dark) {
+    body[data-theme="auto"] {
+        --smudgy-up: #5b9cf5;
+        --smudgy-down: #f0706c;
+        --smudgy-zero: #3c3f4e;
+        --smudgy-mark: #f2f4f8;
+    }
+}
+.smd-seg:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+.sdf-body {
+    display: grid;
+    grid-template-columns: minmax(0, 11fr) minmax(0, 9fr);
+    gap: 1rem;
+    padding: 1rem;
+}
+.sdf-stage {
+    position: relative;
+    align-self: start;
+    aspect-ratio: 1;
+    border: 1px solid var(--smudgy-border);
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--smudgy-surface);
+}
+.sdf-map {
+    background: #440154;
+}
+.sdf-side {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    min-width: 0;
+}
+.sdf-big {
+    font-family: var(--smudgy-font-mono);
+    font-size: 1.6rem;
+    font-weight: 500;
+    line-height: 1.2;
+}
+.sdf-bottom {
+    padding: 0 1rem 1rem;
+}
+/* svg marks */
+.sdf-dot {
+    stroke: var(--smudgy-bg);
+    stroke-width: 1.5;
+}
+.sdf-ring {
+    fill: none;
+    stroke: var(--smudgy-mark);
+    stroke-width: 2;
+}
+.sdf-ellipse {
+    fill: var(--smudgy-accent);
+    fill-opacity: 0.07;
+    stroke: var(--smudgy-accent);
+    stroke-width: 1.5;
+}
+.sdf-faint {
+    fill: none;
+    stroke: var(--smudgy-fg-muted);
+    stroke-width: 0.8;
+    opacity: 0.35;
+}
+.sdf-arrow {
+    fill: var(--smudgy-mark);
+    stroke: var(--smudgy-mark);
+    stroke-width: 1.8;
+}
+.sdf-arrow-light {
+    fill: #fff;
+    stroke: #fff;
+    stroke-width: 1.6;
+}
+.sdf-probe {
+    fill: none;
+    stroke: var(--smudgy-accent);
+    stroke-width: 2.5;
+}
+.sdf-probe-halo {
+    fill: none;
+    stroke: var(--smudgy-bg);
+    stroke-width: 6;
+}
+.sdf-stage text {
+    font-family: var(--smudgy-font-mono);
+    font-size: 13px;
+    fill: var(--smudgy-fg);
+    paint-order: stroke;
+    stroke: var(--smudgy-surface);
+    stroke-width: 4px;
+}
+/* knob panels */
+.sdf-group {
+    margin: 0 0 0.5rem;
+    font-weight: 600;
+}
+.sdf-knobs {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+}
+.sdf-knob {
+    padding: 0.6rem 0.7rem;
+    border: 1px solid var(--smudgy-border);
+    border-radius: 8px;
+}
+.sdf-knob-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+.sdf-knob-head output,
+.sdf-slope {
+    font-family: var(--smudgy-font-mono);
+    font-size: 0.8rem;
+}
+.sdf-slope {
+    color: var(--smudgy-fg-muted);
+}
+.sdf-slope b {
+    color: var(--smudgy-fg);
+}
+.sdf-knob svg {
+    display: block;
+    width: 100%;
+    margin: 0.35rem 0;
+}
+.sdf-knob input {
+    width: 100%;
+    margin: 0;
+    accent-color: var(--smudgy-accent);
+}
+.sdf-axis {
+    stroke: var(--smudgy-border);
+}
+.sdf-curve {
+    fill: none;
+    stroke: var(--smudgy-accent);
+    stroke-width: 2;
+}
+.sdf-tangent {
+    stroke: var(--smudgy-mark);
+    stroke-width: 1.5;
+    stroke-dasharray: 5 4;
+}
+.sdf-now {
+    fill: var(--smudgy-accent);
+    stroke: var(--smudgy-bg);
+    stroke-width: 2;
+}
+.sdf-key {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1.1rem;
+    color: var(--smudgy-fg-muted);
+}
+.sdf-key span {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+.sdf-key svg {
+    width: 1.6rem;
+    height: 0.7rem;
+}
+.sdf-ramp {
+    width: 5rem;
+    height: 0.6rem;
+    border-radius: 3px;
+    background: linear-gradient(90deg, var(--smudgy-down), var(--smudgy-zero), var(--smudgy-up));
+}
+/* ranking */
+.sdf-rank {
+    width: 100%;
+    border-collapse: collapse;
+}
+.sdf-rank caption {
+    margin-bottom: 0.35rem;
+    text-align: left;
+    font-weight: 600;
+}
+.sdf-rank td {
+    padding: 0.2rem 0.5rem 0.2rem 0;
+    border: none;
+    white-space: nowrap;
+}
+.sdf-rank tr {
+    cursor: default;
+}
+.sdf-rank tr[data-on] {
+    background: var(--smudgy-accent-soft);
+}
+.sdf-rank td:last-child {
+    width: 100%;
+    padding-right: 0;
+}
+.sdf-num {
+    font-family: var(--smudgy-font-mono);
+    font-size: 0.8rem;
+    text-align: right;
+}
+.sdf-bar {
+    height: 0.6rem;
+    min-width: 2px;
+    border-radius: 0 3px 3px 0;
+}
+/* fit */
+.sdf-maps {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+    padding: 1rem;
+}
+.sdf-maps h4 {
+    margin: 0 0 0.4rem;
+    font-size: 0.875rem;
+}
+.sdf-lower {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 1rem;
+    padding: 0 1rem 1rem;
+}
+.sdf-lower text {
+    font-family: var(--smudgy-font-mono);
+    font-size: 11px;
+    fill: var(--smudgy-fg-muted);
+}
+.sdf-primary {
+    border-color: var(--smudgy-accent);
+    background: var(--smudgy-accent);
+    color: var(--smudgy-bg) !important;
+}
+@media (max-width: 40em) {
+    .sdf-body,
+    .sdf-lower {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
