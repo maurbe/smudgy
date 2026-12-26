@@ -15,6 +15,7 @@ import quadrants as qd
 
 from .._common import ADAPTIVE_STRUCTURES, as_f32, check_fixed_grid_kernel
 from . import check_index_limits
+from .device import as_input
 from .kernels import (
     _separable_integrate_1d,
     build_kernel_sample_grid,
@@ -451,261 +452,198 @@ def _next_offset(s, ext, dim: qd.template()):
     return s
 
 
+# --- Cell quadrature, row by row -------------------------------------------------
+# The quadrature nodes of a row of cells (along the last axis) lie on a few
+# straight lines. On a line, the kernel coordinate of the node at z = x - x_node is
+#
+#     xi(z) = xi_0 + b z,   q^2 = |xi|^2 = q2_min + b.b (z + shift)^2,
+#
+# a parabola in z. Its constants are computed once per line: they give the cells
+# where the line is inside the support, the only ones visited, and q in each of
+# them without a matrix product. xi = M (x - x_node) with M = diag(ev)^-1 E^T for
+# covariant and M = 1/h for isotropic kernels.
 @qd.func
-def _isotropic_cell_integral(
-    evaluate_fn: qd.template(),
-    quad_points: qd.template(),
+def _row_chords(
+    quad_lines: qd.template(),
     dim: qd.template(),
-    a,
+    M,
+    support: qd.f32,
     x_cell,
-    hsm_phys: qd.f32,
-    kernel_prefactor: qd.f32,
     cell_size,
-) -> qd.f32:
-    """Quadrature of the kernel mass over cell `a` (cell coordinates)."""
-    s = 0.0
-    for qp in qd.static(quad_points):  # (offset per axis..., weight)
-        d0 = (x_cell[0] - (a[0] + qp[0])) * cell_size[0]
-        q = 0.0
-        if qd.static(dim == 1):
-            q = qd.abs(d0) / hsm_phys
-        else:
-            r2 = d0 * d0
-            for d in qd.static(range(1, dim)):
-                dd = (x_cell[d] - (a[d] + qp[d])) * cell_size[d]
-                r2 = r2 + dd * dd
-            q = qd.sqrt(r2) / hsm_phys
-        s += qp[dim] * kernel_prefactor * evaluate_fn(q, dim)
-    for d in qd.static(range(dim)):
-        s = s * cell_size[d]
-    return s
+    row,
+    k_min: qd.i32,
+    k_max: qd.i32,
+):
+    """Constants of the node lines of a row, and the cells they cross in the support.
 
+    `quad_lines` are the L lines of :func:`_quadrature_lines`, `row` is the cell
+    index on every axis but the last, where cells `k_min` to `k_max` may be
+    visited. Returns ``(xi_min, q2_min, shift, first, last)``:
 
-@qd.func
-def _covariant_cell_integral(
-    evaluate_fn: qd.template(),
-    quad_points: qd.template(),
-    dim: qd.template(),
-    a,
-    x_cell,
-    E,
-    ev,
-    kernel_prefactor: qd.f32,
-    cell_size,
-) -> qd.f32:
-    """Quadrature of the ellipsoidal kernel mass over cell `a`.
-
-    `E` holds the principal axes as columns, `ev` the semi-axis lengths.
+    - xi_min, shape (D, L): xi at the point of each line closest to the particle;
+    - q2_min and shift, shape (L,): see above;
+    - first, last: the cells to visit, both included; none if last < first. They
+      may include a cell too many on each side, where the kernel vanishes.
     """
-    s = 0.0
-    for qp in qd.static(quad_points):  # (offset per axis..., weight)
-        dx = qd.Vector.zero(qd.f32, dim)
-        for d in qd.static(range(dim)):
-            dx[d] = (x_cell[d] - (a[d] + qp[d])) * cell_size[d]
-        # separation projected onto each principal axis, in units of that
-        # semi-axis: the ellipsoidal q
-        q2 = 0.0
-        q = 0.0
+    axis = qd.static(dim - 1)
+    n_lines = qd.static(len(quad_lines))
+    xi_min = qd.Matrix.zero(qd.f32, dim, n_lines)
+    q2_min = qd.Vector.zero(qd.f32, n_lines)
+    shift = qd.Vector.zero(qd.f32, n_lines)
+    first = k_max + 1
+    last = k_min - 1
+    if qd.static(dim == 1):
+        # the line runs through the particle and the box is its chord already
+        first, last = k_min, k_max
+    else:
+        b2 = 0.0
         for c in qd.static(range(dim)):
-            proj = E[0, c] * dx[0]
-            for b in qd.static(range(1, dim)):
-                proj = proj + E[b, c] * dx[b]
-            xi = proj / ev[c]
-            if qd.static(dim == 1):
-                q = qd.abs(xi)  # kernels expect q >= 0
-            elif qd.static(c == 0):
-                q2 = xi * xi
-            else:
-                q2 = q2 + xi * xi
-        if qd.static(dim > 1):
-            q = qd.sqrt(q2)
-        s += qp[dim] * kernel_prefactor * evaluate_fn(q, dim)
-    for d in qd.static(range(dim)):
-        s = s * cell_size[d]
-    return s
+            b2 += M[c, axis] * M[c, axis]
+        for m in qd.static(range(n_lines)):
+            xi = qd.Vector.zero(qd.f32, dim)
+            for d in qd.static(range(dim - 1)):
+                r_d = (x_cell[d] - (row[d] + quad_lines[m][0][d])) * cell_size[d]
+                for c in qd.static(range(dim)):
+                    xi[c] += M[c, d] * r_d
+            along = 0.0
+            for c in qd.static(range(dim)):
+                along += xi[c] * M[c, axis]
+            along /= b2
+            q2 = 0.0
+            for c in qd.static(range(dim)):
+                xi_c = xi[c] - M[c, axis] * along
+                xi_min[c, m] = xi_c
+                q2 += xi_c * xi_c
+            q2_min[m] = q2
+            shift[m] = along
+            if q2 <= support * support:
+                half = qd.sqrt((support * support - q2) / b2) / cell_size[axis]
+                center = x_cell[axis] + along / cell_size[axis]
+                # 0.01 cells of margin for rounding
+                low = center - half - quad_lines[m][1][-1][0] - 0.01
+                high = center + half - quad_lines[m][1][0][0] + 0.01
+                first = qd.min(first, qd.max(k_min, qd.ceil(low, int)))
+                last = qd.max(last, qd.min(k_max, qd.floor(high, int)))
+    return xi_min, q2_min, shift, first, last
 
 
 @qd.func
-def _cell_integral(
+def _row_cell_integral(
     evaluate_fn: qd.template(),
-    quad_points: qd.template(),
+    quad_lines: qd.template(),
     dim: qd.template(),
-    covariant: qd.template(),
-    a,
-    x_cell,
-    hsm_phys: qd.f32,
-    E,
-    ev,
-    kernel_prefactor: qd.f32,
-    cell_size,
+    k: qd.i32,
+    x_last: qd.f32,
+    cell_last: qd.f32,
+    b2: qd.f32,
+    q2_min,
+    shift,
 ) -> qd.f32:
-    """Kernel mass over cell `a`, isotropic (`hsm_phys`) or covariant (`E`, `ev`)."""
+    """Quadrature of the kernel shape W(q) over cell `k` of a row.
+
+    In units of the cell volume and without the kernel's normalisation: both
+    cancel when the particle is renormalised to its weight.
+    """
     result = 0.0
-    if qd.static(covariant):
-        result = _covariant_cell_integral(
-            evaluate_fn, quad_points, dim, a, x_cell, E, ev, kernel_prefactor, cell_size
-        )
-    else:
-        result = _isotropic_cell_integral(
-            evaluate_fn,
-            quad_points,
-            dim,
-            a,
-            x_cell,
-            hsm_phys,
-            kernel_prefactor,
-            cell_size,
-        )
+    for m in qd.static(range(len(quad_lines))):
+        for node in qd.static(quad_lines[m][1]):  # (offset, weight)
+            t = (x_last - (k + node[0])) * cell_last + shift[m]
+            result += node[1] * evaluate_fn(qd.sqrt(q2_min[m] + b2 * t * t), dim)
     return result
+
+
+@qd.func
+def _row_extents(ext, dim: qd.template()):
+    """Return the number of rows of a box along the first and second axis (1 if there is none)."""
+    n0, n1 = 1, 1
+    if qd.static(dim > 1):
+        n0 = ext[0]
+    if qd.static(dim > 2):
+        n1 = ext[1]
+    return n0, n1
+
+
+@qd.func
+def _row_index(lo, i: qd.i32, j: qd.i32, dim: qd.template()):
+    """Return the cell index of row (i, j) of the box starting at `lo`; the last axis stays 0."""
+    row = qd.Vector.zero(qd.i32, dim)
+    if qd.static(dim > 1):
+        row[0] = lo[0] + i
+    if qd.static(dim > 2):
+        row[1] = lo[1] + j
+    return row
+
+
+@qd.func
+def _last_axis_norm2(M, dim: qd.template()) -> qd.f32:
+    """b.b, with b the last column of `M`."""
+    b2 = 0.0
+    for c in qd.static(range(dim)):
+        b2 += M[c, dim - 1] * M[c, dim - 1]
+    return b2
 
 
 @qd.func
 def _quadrature_total(
     evaluate_fn: qd.template(),
-    quad_points: qd.template(),
+    quad_lines: qd.template(),
     dim: qd.template(),
-    covariant: qd.template(),
+    support: qd.f32,
     lo,
     ext,
     x_cell,
-    hsm_phys: qd.f32,
-    E,
-    ev,
-    kernel_prefactor: qd.f32,
+    M,
     cell_size,
 ) -> qd.f32:
-    """Sum the cell integrals over the box `lo + [0, ext)`.
-
-    Nested loops, so that per-axis terms are hoisted out of the inner loops.
-    """
+    """Sum of the cell integrals over the box `lo + [0, ext)`."""
+    axis = qd.static(dim - 1)
+    b2 = _last_axis_norm2(M, dim)
+    k_max = lo[axis] + ext[axis] - 1
+    n0, n1 = _row_extents(ext, dim)
     total = 0.0
-    if qd.static(dim == 1):
-        for i in range(lo[0], lo[0] + ext[0]):
-            total += _cell_integral(
-                evaluate_fn,
-                quad_points,
+    for i in range(n0):
+        for j in range(n1):
+            _xi, q2_min, shift, first, last = _row_chords(
+                quad_lines,
                 dim,
-                covariant,
-                qd.Vector([i]),
+                M,
+                support,
                 x_cell,
-                hsm_phys,
-                E,
-                ev,
-                kernel_prefactor,
                 cell_size,
+                _row_index(lo, i, j, dim),
+                lo[axis],
+                k_max,
             )
-    elif qd.static(dim == 2):
-        for i in range(lo[0], lo[0] + ext[0]):
-            for j in range(lo[1], lo[1] + ext[1]):
-                total += _cell_integral(
+            for k in range(first, last + 1):
+                total += _row_cell_integral(
                     evaluate_fn,
-                    quad_points,
+                    quad_lines,
                     dim,
-                    covariant,
-                    qd.Vector([i, j]),
-                    x_cell,
-                    hsm_phys,
-                    E,
-                    ev,
-                    kernel_prefactor,
-                    cell_size,
+                    k,
+                    x_cell[axis],
+                    cell_size[axis],
+                    b2,
+                    q2_min,
+                    shift,
                 )
-    else:
-        for i in range(lo[0], lo[0] + ext[0]):
-            for j in range(lo[1], lo[1] + ext[1]):
-                for k in range(lo[2], lo[2] + ext[2]):
-                    total += _cell_integral(
-                        evaluate_fn,
-                        quad_points,
-                        dim,
-                        covariant,
-                        qd.Vector([i, j, k]),
-                        x_cell,
-                        hsm_phys,
-                        E,
-                        ev,
-                        kernel_prefactor,
-                        cell_size,
-                    )
     return total
-
-
-@qd.func
-def _quadrature_cell_add(
-    evaluate_fn: qd.template(),
-    quad_points: qd.template(),
-    dim: qd.template(),
-    covariant: qd.template(),
-    periodic: qd.template(),
-    a,
-    x_cell,
-    hsm_phys: qd.f32,
-    E,
-    ev,
-    kernel_prefactor: qd.f32,
-    cell_size,
-    N,
-    off,
-    wj: qd.f32,
-    correction: qd.f32,
-    n,
-    grid_weights: qd.template(),
-    grid_fields: qd.template(),
-    quantities: qd.template(),
-    dropped: qd.template(),
-    brick: qd.template(),
-):
-    """Deposit the kernel mass of cell `a`, scaled by wj * correction."""
-    integral = _cell_integral(
-        evaluate_fn,
-        quad_points,
-        dim,
-        covariant,
-        a,
-        x_cell,
-        hsm_phys,
-        E,
-        ev,
-        kernel_prefactor,
-        cell_size,
-    )
-    cell = qd.Vector.zero(qd.i32, dim)
-    for d in qd.static(range(dim)):
-        # a lies inside the (clipped) grid: always valid
-        c, _ok = _brick_index(a[d], N[d], off[d], periodic)
-        cell[d] = c
-    _grid_add(
-        grid_weights,
-        grid_fields,
-        quantities,
-        dropped,
-        brick,
-        n,
-        cell,
-        wj * integral * correction,
-        dim,
-    )
 
 
 @qd.func
 def _quadrature_deposit(
     evaluate_fn: qd.template(),
-    quad_points: qd.template(),
+    quad_lines: qd.template(),
     dim: qd.template(),
-    covariant: qd.template(),
+    support: qd.f32,
     periodic: qd.template(),
     lo,
     ext,
     x_cell,
-    hsm_phys: qd.f32,
-    E,
-    ev,
-    kernel_prefactor: qd.f32,
+    M,
     cell_size,
     N,
     off,
-    wj: qd.f32,
-    correction: qd.f32,
+    scale: qd.f32,
     n,
     grid_weights: qd.template(),
     grid_fields: qd.template(),
@@ -713,88 +651,67 @@ def _quadrature_deposit(
     dropped: qd.template(),
     brick: qd.template(),
 ):
-    """Deposit every cell of the box `lo + [0, ext)`, weight wj * integral * correction."""
-    if qd.static(dim == 1):
-        for i in range(lo[0], lo[0] + ext[0]):
-            _quadrature_cell_add(
-                evaluate_fn,
-                quad_points,
+    """Deposit `scale` times the cell integrals over the box `lo + [0, ext)`."""
+    axis = qd.static(dim - 1)
+    b2 = _last_axis_norm2(M, dim)
+    k_max = lo[axis] + ext[axis] - 1
+    n0, n1 = _row_extents(ext, dim)
+    for i in range(n0):
+        for j in range(n1):
+            row = _row_index(lo, i, j, dim)
+            _xi, q2_min, shift, first, last = _row_chords(
+                quad_lines,
                 dim,
-                covariant,
-                periodic,
-                qd.Vector([i]),
+                M,
+                support,
                 x_cell,
-                hsm_phys,
-                E,
-                ev,
-                kernel_prefactor,
                 cell_size,
-                N,
-                off,
-                wj,
-                correction,
-                n,
-                grid_weights,
-                grid_fields,
-                quantities,
-                dropped,
-                brick,
+                row,
+                lo[axis],
+                k_max,
             )
-    elif qd.static(dim == 2):
-        for i in range(lo[0], lo[0] + ext[0]):
-            for j in range(lo[1], lo[1] + ext[1]):
-                _quadrature_cell_add(
-                    evaluate_fn,
-                    quad_points,
-                    dim,
-                    covariant,
-                    periodic,
-                    qd.Vector([i, j]),
-                    x_cell,
-                    hsm_phys,
-                    E,
-                    ev,
-                    kernel_prefactor,
-                    cell_size,
-                    N,
-                    off,
-                    wj,
-                    correction,
-                    n,
-                    grid_weights,
-                    grid_fields,
-                    quantities,
-                    dropped,
-                    brick,
-                )
-    else:
-        for i in range(lo[0], lo[0] + ext[0]):
-            for j in range(lo[1], lo[1] + ext[1]):
-                for k in range(lo[2], lo[2] + ext[2]):
-                    _quadrature_cell_add(
+            if first <= last:
+                # the box lies inside the (clipped) grid: always valid
+                row[axis] = first
+                cell = qd.Vector.zero(qd.i32, dim)
+                for d in qd.static(range(dim)):
+                    c, _ok = _brick_index(row[d], N[d], off[d], periodic)
+                    cell[d] = c
+                for k in range(first, last + 1):
+                    integral = _row_cell_integral(
                         evaluate_fn,
-                        quad_points,
+                        quad_lines,
                         dim,
-                        covariant,
-                        periodic,
-                        qd.Vector([i, j, k]),
-                        x_cell,
-                        hsm_phys,
-                        E,
-                        ev,
-                        kernel_prefactor,
-                        cell_size,
-                        N,
-                        off,
-                        wj,
-                        correction,
-                        n,
-                        grid_weights,
-                        grid_fields,
-                        quantities,
-                        dropped,
-                        brick,
+                        k,
+                        x_cell[axis],
+                        cell_size[axis],
+                        b2,
+                        q2_min,
+                        shift,
                     )
+                    if integral > 0.0:
+                        _grid_add(
+                            grid_weights,
+                            grid_fields,
+                            quantities,
+                            dropped,
+                            brick,
+                            n,
+                            cell,
+                            scale * integral,
+                            dim,
+                        )
+                    cell[axis] = _next_cell(cell[axis], N[axis], periodic)
+
+
+@qd.func
+def _next_cell(c: qd.i32, gridnum: qd.i32, periodic: qd.template()) -> qd.i32:
+    """Output-grid index following `c` along an axis (see :func:`_brick_index`)."""
+    result = c + 1
+    if qd.static(periodic):
+        if result == gridnum:
+            result = 0
+    return result
 
 
 @qd.func
@@ -971,10 +888,9 @@ def _separable(
 @qd.kernel
 def _isotropic(
     evaluate_fn: qd.template(),
-    sigma_fn: qd.template(),
     kernel_support: qd.f32,
     dim: qd.template(),
-    quad_points: qd.template(),
+    quad_lines: qd.template(),
     periodic: qd.template(),
     brick: qd.template(),
     eta_crit: qd.f32,
@@ -1001,15 +917,12 @@ def _isotropic(
     into it), larger ones by per-cell quadrature renormalised to the
     particle's weight.
     """
-    sig = sigma_fn(dim)
     N, off = _load_grid_spec(grid_spec, dim)
     cs = qd.Vector.zero(qd.f32, dim)
     inv = qd.Vector.zero(qd.f32, dim)
     for d in qd.static(range(dim)):
         cs[d] = cell_size[d]
         inv[d] = cell_size_inv[d]
-    no_axes = qd.Matrix.zero(qd.f32, dim, dim)  # unused by isotropic cells
-    no_ev = qd.Vector.zero(qd.f32, dim)
 
     for n in range(positions.shape[0]):
         hsm_phys = smoothing_lengths[n]
@@ -1017,10 +930,6 @@ def _isotropic(
             if hsm_phys > max_support:
                 hsm_phys = max_support
 
-        h_pow = hsm_phys
-        for d in qd.static(range(1, dim)):
-            h_pow = h_pow * hsm_phys
-        kernel_prefactor = sig / h_pow
         support_phys = kernel_support * hsm_phys
 
         x_phys = qd.Vector.zero(qd.f32, dim)
@@ -1115,40 +1024,36 @@ def _isotropic(
                     i_max = qd.min(i_max, N[d] - 1)
                 lo[d] = i_min
                 ext[d] = i_max - i_min + 1
+            M = qd.Matrix.zero(qd.f32, dim, dim)
+            for d in qd.static(range(dim)):
+                M[d, d] = 1.0 / hsm_phys
             # pass 1: total over the cells, to renormalise to the particle weight
             total_integral = _quadrature_total(
                 evaluate_fn,
-                quad_points,
+                quad_lines,
                 dim,
-                False,
+                kernel_support,
                 lo,
                 ext,
                 x_cell,
-                hsm_phys,
-                no_axes,
-                no_ev,
-                kernel_prefactor,
+                M,
                 cs,
             )
             if total_integral > 0.0:
                 _quadrature_deposit(
                     evaluate_fn,
-                    quad_points,
+                    quad_lines,
                     dim,
-                    False,
+                    kernel_support,
                     periodic,
                     lo,
                     ext,
                     x_cell,
-                    hsm_phys,
-                    no_axes,
-                    no_ev,
-                    kernel_prefactor,
+                    M,
                     cs,
                     N,
                     off,
-                    wj,
-                    1.0 / total_integral,
+                    wj / total_integral,
                     n,
                     weights,
                     fields,
@@ -1164,10 +1069,9 @@ def _isotropic(
 @qd.kernel
 def _covariant(
     evaluate_fn: qd.template(),
-    sigma_fn: qd.template(),
     kernel_support: qd.f32,
     dim: qd.template(),
-    quad_points: qd.template(),
+    quad_lines: qd.template(),
     periodic: qd.template(),
     brick: qd.template(),
     eta_crit: qd.f32,
@@ -1199,7 +1103,6 @@ def _covariant(
     with a zero semi-axis) are deposited with the sample table instead of
     being dropped.
     """
-    sig = sigma_fn(dim)
     N, off = _load_grid_spec(grid_spec, dim)
     cs = qd.Vector.zero(qd.f32, dim)
     inv = qd.Vector.zero(qd.f32, dim)
@@ -1270,25 +1173,21 @@ def _covariant(
         wj = particle_weights[n]
         use_samples = eta < eta_crit or degenerate
 
-        kernel_prefactor = 0.0
+        M = qd.Matrix.zero(qd.f32, dim, dim)  # diag(ev)^-1 E^T
         total_integral = 0.0
         if not use_samples:
-            det_h = ev[0]
-            for c in qd.static(range(1, dim)):
-                det_h = det_h * ev[c]
-            kernel_prefactor = sig / det_h
+            for c in qd.static(range(dim)):
+                for d in qd.static(range(dim)):
+                    M[c, d] = E[d, c] / ev[c]
             total_integral = _quadrature_total(
                 evaluate_fn,
-                quad_points,
+                quad_lines,
                 dim,
-                True,
+                kernel_support,
                 lo,
                 ext,
                 x_cell,
-                0.0,
-                E,
-                ev,
-                kernel_prefactor,
+                M,
                 cs,
             )
             if total_integral <= 0.0:
@@ -1363,22 +1262,18 @@ def _covariant(
             # per-cell quadrature, renormalised with the pass-1 total
             _quadrature_deposit(
                 evaluate_fn,
-                quad_points,
+                quad_lines,
                 dim,
-                True,
+                kernel_support,
                 periodic,
                 lo,
                 ext,
                 x_cell,
-                0.0,
-                E,
-                ev,
-                kernel_prefactor,
+                M,
                 cs,
                 N,
                 off,
-                wj,
-                1.0 / total_integral,
+                wj / total_integral,
                 n,
                 weights,
                 fields,
@@ -1527,9 +1422,9 @@ def _prepare_fixed(
     args = (
         bool(periodic),
         bool(brick),
-        particle_positions,
-        particle_fields,
-        particle_weights,
+        as_input(particle_positions),
+        as_input(particle_fields),
+        as_input(particle_weights),
         boxsizes,
         spec,
         dropped,
@@ -1599,10 +1494,10 @@ def _prepare_separable(
         DIM,
         bool(periodic),
         bool(brick),
-        particle_positions,
-        particle_fields,
-        particle_hsml,
-        particle_weights,
+        as_input(particle_positions),
+        as_input(particle_fields),
+        as_input(particle_hsml),
+        as_input(particle_weights),
         np.array(cell_size_invs, dtype=np.float32),
         max_support,
         max_stencil,
@@ -1619,6 +1514,18 @@ _QUADRATURE_TABLES = {
     2: QUADRATURE_POINTS_2D,
     3: QUADRATURE_POINTS_3D,
 }
+
+
+def _quadrature_lines(dim, method):
+    """Quadrature nodes of a cell, grouped into lines along the last axis.
+
+    Returns a tuple of lines ``(offsets on the other axes, nodes)`` with nodes
+    ``((offset on the last axis, weight), ...)`` in ascending order.
+    """
+    lines = {}
+    for *across, along, weight in _QUADRATURE_TABLES[dim][method]:
+        lines.setdefault(tuple(across), []).append((along, weight))
+    return tuple((across, tuple(sorted(nodes))) for across, nodes in lines.items())
 
 
 def _radial_reach(structure, smoothing_args, support, max_support, periodic, inv):
@@ -1687,7 +1594,6 @@ def _prepare_radial(
             f"Unknown integration method: {integration_method!r}. "
             f"Available: {sorted(quad_table.keys())}"
         )
-    quad_points = quad_table[integration_method]
 
     grid = build_kernel_sample_grid(kernel_name, DIM, eta_crit, projected=projected)
     sample_buffer = _sample_buffer_size(eta_crit, DIM)
@@ -1713,18 +1619,17 @@ def _prepare_radial(
 
     args = (
         kspec.evaluate,
-        kspec.sigma,
         support,
         DIM,
-        quad_points,
+        _quadrature_lines(DIM, integration_method),
         bool(periodic),
         bool(brick),
         float(eta_crit),
         sample_buffer,
-        particle_positions,
-        particle_fields,
-        *smoothing_args,
-        particle_weights,
+        as_input(particle_positions),
+        as_input(particle_fields),
+        *(as_input(a) for a in smoothing_args),
+        as_input(particle_weights),
         grid["coords"],
         grid["integrals"],
         grid["count"],

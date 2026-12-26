@@ -14,6 +14,7 @@
     wiki/backend
     wiki/kernel_structures
     wiki/numerical_quadrature
+    wiki/differentiability
 
 .. toctree::
     :caption: Tutorials
@@ -24,6 +25,7 @@
     tutorials/tutorial_deposition
     tutorials/tutorial_exploring_kernels
     tutorials/tutorial_smoothing
+    tutorials/tutorial_gradients
 
 .. toctree::
     :caption: API
@@ -31,6 +33,7 @@
 
     api/pointcloud
     api/smooth
+    api/diff
     api/kernels
     api/utils
 

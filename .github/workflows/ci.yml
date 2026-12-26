@@ -105,11 +105,16 @@ jobs:
       - name: Build wheel
         run: python -m build --wheel --outdir dist
 
-      - name: Install wheel with test extras
+      # PyTorch from its CPU index: the default Linux wheels bring several GB
+      # of CUDA libraries.
+      - name: Install PyTorch (CPU)
+        run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Install wheel with test, JAX and PyTorch extras
         shell: bash
         run: |
           wheel=$(ls dist/*.whl)
-          python -m pip install "${wheel}[test]"
+          python -m pip install "${wheel}[test,jax,torch]"
 
       - name: Show environment
         working-directory: ${{ runner.temp }}
@@ -119,6 +124,8 @@ jobs:
           which mpiexec || true
           python -c "import mpi4py.MPI as M; print(M.Get_library_version())"
           python -c "import smudgy; print('smudgy imported from', smudgy.__file__)"
+          # without them, their tests would be skipped silently
+          python -c "import jax, torch; print('jax', jax.__version__, 'torch', torch.__version__)"
 
       - name: Run tests
         # Run from outside the checkout so `import smudgy` resolves to the

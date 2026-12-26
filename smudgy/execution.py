@@ -188,6 +188,19 @@ def _sum_bricks(comm, bricks, offset, gridnums, root=0, to_all=False):
     return tuple(results)
 
 
+def _bcast_array(comm, arr, shape, dtype, root=0):
+    """Broadcast an array from `root`; `arr` is only read there."""
+    if comm.Get_size() == 1:
+        return arr
+    if comm.Get_rank() == root:
+        arr = np.ascontiguousarray(arr, dtype=dtype)
+    else:
+        arr = np.empty(shape, dtype=dtype)
+    for chunk in _chunks(arr.reshape(-1)):
+        comm.Bcast(chunk, root=root)
+    return arr
+
+
 # =============================================================================
 # Row distribution
 # =============================================================================

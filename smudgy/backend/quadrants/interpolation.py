@@ -6,13 +6,13 @@ import quadrants as qd
 from .._common import (
     EPS,
     as_f32,
-    as_i32,
     check_interpolation_mode,
     check_particle_structure,
     normalize_boxsize,
     support_scaled,
 )
 from . import check_index_limits
+from .device import as_input
 from .kernels import (
     covariant_inputs_from_inverse,
     create_spherical_kernel,
@@ -75,7 +75,7 @@ def _kernel_inputs(
             r_vec, H_inv, inv_det[i], dim, sigma_val, eps
         )
     else:
-        q, grad_q, scale = prepare_isotropic_inputs(r_vec, h[i], dim, sigma_val, eps)
+        q, grad_q, scale = prepare_isotropic_inputs(r_vec, h[i], dim, sigma_val)
     return q, grad_q, scale
 
 
@@ -127,15 +127,14 @@ def _smoothing_inputs(h, dim, covariant):
 
 
 def _common_inputs(query_positions, positions, weights, nn_inds, boxsize, dim):
-    """Contiguous float32/int32 copies (no-ops if already so) + boxsize/periodic."""
+    """Return the arrays as kernel inputs (:func:`.device.as_input`) + boxsize/periodic."""
     box, periodic = normalize_boxsize(boxsize, dim)
-    nn_inds = as_i32(nn_inds)
-    check_index_limits(nn_inds=nn_inds)
+    check_index_limits(nn_inds=tuple(nn_inds.shape))
     return (
-        as_f32(query_positions),
-        as_f32(positions),
-        as_f32(weights),
-        nn_inds,
+        as_input(query_positions),
+        as_input(positions),
+        as_input(weights),
+        as_input(nn_inds, np.int32),
         box,
         periodic,
     )
@@ -454,8 +453,9 @@ def interpolate(
     query_positions, positions, weights, nn_inds, box, periodic = _common_inputs(
         query_positions, positions, weights, nn_inds, boxsize, dim
     )
-    fields = as_f32(fields)
-    check_index_limits(fields=fields, out=(*nn_inds.shape[:1], *fields.shape[1:]))
+    check_index_limits(
+        fields=tuple(fields.shape), out=(*nn_inds.shape[:1], *fields.shape[1:])
+    )
 
     N = nn_inds.shape[0]
     F = fields.shape[1]
@@ -495,9 +495,9 @@ def interpolate(
         weights,
         nn_inds,
         box,
-        h,
-        inv_det,
-        fields,
+        as_input(h),
+        as_input(inv_det),
+        as_input(fields),
         out,
     )
     if mode == "curl" and dim == 2:

@@ -3,6 +3,7 @@
 import numpy as np
 import numpy.typing as npt
 
+from .._common import EDGE_EPS
 from ..kernel_table import SPHERICAL, spherical_constants
 
 # =============================================================================
@@ -10,19 +11,20 @@ from ..kernel_table import SPHERICAL, spherical_constants
 # =============================================================================
 
 
-def _prepare_isotropic_inputs(kernel, r_ij, h, eps):
+def _prepare_isotropic_inputs(kernel, r_ij, h):
     """Project relative vectors onto isotropic kernel coordinates."""
     r_mag = np.linalg.norm(r_ij, axis=-1)
     if h.ndim == r_ij.ndim - 2:
         h = h[..., None]
 
-    q = r_mag / (h + eps)
+    h_eps = h * (1 + EDGE_EPS)  # relative: independent of the units
+    q = r_mag / h_eps
     scale = kernel._kernel_sigma() / (h**kernel.dim)
 
     grad_q = np.zeros_like(r_ij)
     np.divide(
         r_ij,
-        (r_mag[..., None] + eps) * (h[..., None] + eps),
+        r_mag[..., None] * h_eps[..., None],
         out=grad_q,
         where=r_mag[..., None] > 0,
     )
@@ -65,7 +67,7 @@ def prepare_kernel_inputs(kernel, structure, r_ij, h, dim, eps=1e-7):
         raise ValueError(f"Invalid dim '{dim}'. Must be 1, 2, or 3.")
 
     if structure == "isotropic":
-        return _prepare_isotropic_inputs(kernel, r_ij, h, eps)
+        return _prepare_isotropic_inputs(kernel, r_ij, h)
     if structure == "covariant":
         return _prepare_covariant_inputs(kernel, r_ij, h, eps)
     raise ValueError(f"Invalid structure '{structure}'")

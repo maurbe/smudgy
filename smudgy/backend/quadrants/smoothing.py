@@ -3,8 +3,9 @@
 import numpy as np
 import quadrants as qd
 
-from .._common import EPS, as_f32, as_i32, check_hmat_args, normalize_boxsize
+from .._common import EPS, as_f32, check_hmat_args, normalize_boxsize
 from . import check_index_limits
+from .device import as_input
 from .linalg import sym_eig_descending
 
 
@@ -200,11 +201,7 @@ def compute_hmat(
     Nq = nn_inds.shape[0]
     min_axis = check_hmat_args(dim, ratio_max, min_axis, volume_preserving, hsml, Nq)
 
-    query_positions = as_f32(query_positions)
-    positions = as_f32(positions)
-    weights = as_f32(weights)
-    nn_inds = as_i32(nn_inds)
-    check_index_limits(nn_inds=nn_inds)
+    check_index_limits(nn_inds=tuple(nn_inds.shape))
     box, periodic = normalize_boxsize(boxsize, dim)
     hsml_arr = as_f32(hsml) if volume_preserving else np.zeros(Nq, dtype=np.float32)
 
@@ -213,10 +210,10 @@ def compute_hmat(
     eigvecs = np.zeros((Nq, dim, dim), dtype=np.float32)
 
     _compute_hmat_kernel(
-        query_positions,
-        positions,
-        weights,
-        nn_inds,
+        as_input(query_positions),
+        as_input(positions),
+        as_input(weights),
+        as_input(nn_inds, np.int32),
         box,
         hsml_arr,
         periodic,

@@ -525,6 +525,45 @@ def exchange_ghosts(
     )
 
 
+def add_from_ghosts(
+    comm: MPI.Comm, ghost_info: GhostInfo, combined_array: np.ndarray
+) -> np.ndarray:
+    """Add the ghosts' values to the particles they are copies of.
+
+    The adjoint of appending :func:`push_to_ghosts` to the local rows: what a
+    rank accumulated for its ghosts belongs to their owners.
+
+    Parameters
+    ----------
+    comm : MPI.Comm
+        MPI communicator.
+    ghost_info : GhostInfo
+        Result of :func:`exchange_ghosts`.
+    combined_array : np.ndarray
+        Values of this rank's local particles followed by its ghosts, shape
+        (n_local + n_ghost, ...).
+
+    Returns
+    -------
+    np.ndarray
+        Values of the local particles, summed over all ranks, shape
+        (n_local, ...).
+    """
+    if comm.Get_size() == 1:
+        return combined_array
+    n_local, export_counts = ghost_info.n_local, ghost_info.export_counts
+    ghost_counts = np.bincount(ghost_info.ghost_source_rank, minlength=comm.Get_size())
+    received = execution._alltoallv_rows(
+        comm, combined_array[n_local:], ghost_counts, export_counts
+    )
+    result = combined_array[:n_local].copy()
+    stop = 0
+    for count in export_counts:  # no particle twice within one destination
+        start, stop = stop, stop + int(count)
+        result[ghost_info.export_local_index[start:stop]] += received[start:stop]
+    return result
+
+
 def push_to_ghosts(
     comm: MPI.Comm, ghost_info: GhostInfo, local_array: np.ndarray
 ) -> np.ndarray:

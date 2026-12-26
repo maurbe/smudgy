@@ -7,8 +7,14 @@ how they compute.
 
 import numpy as np
 
-# Regulariser in q = r / (h + EPS) and in the covariant second-moment tensor.
+# Regulariser of dimensionless quantities: the covariant q in its gradient, and
+# relative to the trace in the second-moment tensor. Never add it to a quantity
+# with units.
 EPS = 1e-7
+
+# Isotropic q = r / (h (1 + EDGE_EPS)). The K-th neighbour sits exactly on the
+# kernel edge; this keeps it inside when float32 rounds r up (by up to ~1e-5 of h).
+EDGE_EPS = 1e-5
 
 FIXED_GRID_KERNELS = ("ngp", "cic", "tsc", "bspline4", "bspline5", "bspline6")
 ADAPTIVE_STRUCTURES = ("separable", "isotropic", "covariant")
@@ -41,6 +47,23 @@ def as_f32(array):
 def as_i32(array):
     """C-contiguous int32 array; no copy if `array` already is one."""
     return np.ascontiguousarray(array, dtype=np.int32)
+
+
+def divide_or_zero(numerator, denominator):
+    """``numerator / denominator``, zero where the denominator vanishes.
+
+    For averages and volumes, whose units are arbitrary: an epsilon added to
+    the denominator would bias them for small densities or weights. Subnormal
+    float32 denominators have lost their digits and count as zero.
+    """
+    denominator = np.asarray(denominator)
+    result = np.zeros(
+        np.broadcast_shapes(np.shape(numerator), denominator.shape),
+        dtype=np.result_type(numerator, denominator),
+    )
+    valid = np.abs(denominator) >= np.finfo(np.float32).tiny
+    np.divide(numerator, denominator, out=result, where=valid)
+    return result
 
 
 def normalize_boxsize(boxsize, dim):

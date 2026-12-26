@@ -13,6 +13,7 @@ or :meth:`PointCloud.gather_queries`.
 import operator
 import warnings
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Literal
 
 import numpy as np
@@ -26,6 +27,7 @@ from .backend._common import (  # noqa: F401  (INTERPOLATION_MODES re-exported)
     INTERPOLATION_MODES,
     check_interpolation_mode,
     check_particle_structure,
+    divide_or_zero,
 )
 from .backend.numpy.tensor_utils import _fix_eigvec_sign
 from .backend.quadrants import init as quadrants_init
@@ -36,7 +38,7 @@ from .decomposition import (
     route_query_positions,
 )
 from .ghosts import GhostInfo, exchange_ghosts, push_to_ghosts
-from .smooth import SmoothingInfo
+from .smooth import SmoothingInfo, SmoothingOrigin
 
 Structure = Literal["separable", "isotropic", "covariant"]
 InterpolationMode = Literal["field", "gradient", "divergence", "curl"]
@@ -120,6 +122,18 @@ def _resolve_boxsize(boxsize, dim: int) -> npt.NDArray | None:
     if boxsize is None:
         return None
     return np.broadcast_to(np.asarray(boxsize), (dim,)).copy()
+
+
+@dataclass(slots=True)
+class _PreparedDeposit:
+    """Inputs of a deposition, see :meth:`PointCloud._prepare_deposit`."""
+
+    kwargs: dict[str, Any]  # arguments of the backend's `deposit`
+    averaged: npt.NDArray[np.bool_]  # one flag per field component
+    fields_sizes: list[int]  # components of each field
+    weights_only: bool  # fields=None
+    index: Any  # deposited particles: slice(None) or their indices
+    plane: Any  # None, two axis indices or two basis vectors (2, 3)
 
 
 class PointCloud:
@@ -954,10 +968,27 @@ class PointCloud:
             nn_inds_local,
             nn_dists_local,
         )
+        covariant = structure_temp == "covariant"
+        self.smoothing.origin[
+            "smoothing_tensors" if covariant else "smoothing_lengths"
+        ] = SmoothingOrigin(
+            results=(
+                (
+                    smoothing_tensors,
+                    smoothing_tensors_eigvals,
+                    smoothing_tensors_eigvecs,
+                )
+                if covariant
+                else (self.smoothing.smoothing_lengths,)
+            ),
+            ghosts=ghost_info,
+            tensor_options=dict(tensor_options),
+        )
         self.smoothing.num_neighbors = num_neighbors_temp
         # the ghost set nn_inds refers to (not necessarily self.ghosts)
         self.smoothing.ghost_positions = ghost_info.ghost_positions
         self.smoothing.ghost_weights = ghost_info.ghost_weights
+        self.smoothing.ghosts = ghost_info
         self.smoothing.at_particles = at_particles
         self._reset_densities()
         self._check_neighbors(nn_inds_local, n_valid=combined_positions.shape[0])
@@ -1098,6 +1129,71 @@ class PointCloud:
             at_particles=False,
         )
 
+    def _density_inputs(self, kernel_name, structure) -> dict[str, Any]:
+        """Check the arguments of :meth:`compute_density`; return the backend's."""
+        st = self._resolve_structure(structure)
+        check_particle_structure(st, "density")
+        kn = self._resolve_kernel(kernel_name)
+        self._check_smoothing_computed(st)
+        if self.smoothing.nn_inds is None:
+            raise ValueError(
+                "No neighbor data for the density estimate: smoothing data set "
+                "via 'set_smoothing' can only be used for 'deposit'. Call "
+                "'compute_smoothing' first."
+            )
+        combined_positions, combined_weights = self._combined_positions_weights(
+            self.smoothing.ghost_positions, self.smoothing.ghost_weights
+        )
+        return dict(
+            kernel_name=kn,
+            dim=self.dim,
+            query_positions=self.decomposition.local_positions,
+            positions=combined_positions,
+            weights=combined_weights,
+            nn_inds=self.smoothing.nn_inds,
+            h=(
+                self.smoothing.smoothing_tensors
+                if st == "covariant"
+                else self.smoothing.smoothing_lengths
+            ),
+            boxsize=self.boxsize,
+            structure=st,
+        )
+
+    def _check_smoothing_volume(self, structure: Structure) -> None:
+        """Raise on every rank if a particle's smoothing has no volume.
+
+        Its density would be infinite: all its neighbors share its position.
+        """
+        covariant = structure == "covariant"
+        size = (
+            self.smoothing.smoothing_tensors_eigvals.min(axis=1)
+            if covariant
+            else self.smoothing.smoothing_lengths
+        )
+        bad = np.flatnonzero(~(size > 0))  # also catches NaN
+        message = None
+        if bad.size:
+            k = self.smoothing.nn_inds.shape[1]
+            examples = "; ".join(
+                np.array2string(x, separator=", ") for x in self.positions[bad[:3]]
+            )
+            message = (
+                f"Cannot compute the density: the smoothing "
+                f"{'tensor' if covariant else 'length'} of {bad.size} of "
+                f"{size.size} particles is zero, so their density would be "
+                f"infinite. This happens if all num_neighbors={k} nearest "
+                "neighbors (which include the particle itself) lie at the same "
+                "position"
+                + (" or have zero weight" if covariant else "")
+                + f". Affected positions: {examples}"
+                + ("; ..." if bad.size > 3 else "")
+                + ". Merge or remove the coincident particles, or use a "
+                "'num_neighbors' larger than the number of particles sharing a "
+                "position."
+            )
+        self._raise_together(message)
+
     def compute_density(
         self,
         kernel_name: str | None = None,
@@ -1118,7 +1214,8 @@ class PointCloud:
         ``smoothing.density_covariant`` and are rank-local (use
         :meth:`get`, e.g. ``pc.get("density_isotropic")``, to collect them).
         Requires :meth:`compute_smoothing` at the particle positions with
-        the same structure.
+        the same structure. Raises a ValueError if `num_neighbors` or more
+        particles share a position: their smoothing length is zero.
 
         Only the `num_neighbors` nearest neighbors are summed, so kernels
         whose compact support exceeds 1 (in units of h) are scaled such that
@@ -1131,41 +1228,12 @@ class PointCloud:
         this rescaling.
 
         """
-        st = self._resolve_structure(structure)
-        check_particle_structure(st, "density")
-        kn = self._resolve_kernel(kernel_name)
-        self._check_smoothing_computed(st)
-        if self.smoothing.nn_inds is None:
-            raise ValueError(
-                "No neighbor data for the density estimate: smoothing data set "
-                "via 'set_smoothing' can only be used for 'deposit'. Call "
-                "'compute_smoothing' first."
-            )
-
+        inputs = self._density_inputs(kernel_name, structure)
+        kn, st = inputs["kernel_name"], inputs["structure"]
+        self._check_smoothing_volume(st)
         if self.verbose and self.rank == 0:
             print(f"[smudgy] Computing density using {st} '{kn}' kernel")
-
-        nn_inds_local = self.smoothing.nn_inds
-        combined_positions, combined_weights = self._combined_positions_weights(
-            self.smoothing.ghost_positions, self.smoothing.ghost_weights
-        )
-        density = execution._dispatch(
-            "compute_density",
-            backend=self.backend,
-            kernel_name=kn,
-            dim=self.dim,
-            query_positions=self.decomposition.local_positions,
-            positions=combined_positions,
-            weights=combined_weights,
-            nn_inds=nn_inds_local,
-            h=(
-                self.smoothing.smoothing_tensors
-                if st == "covariant"
-                else self.smoothing.smoothing_lengths
-            ),
-            boxsize=self.boxsize,
-            structure=st,
-        )
+        density = execution._dispatch("compute_density", backend=self.backend, **inputs)
 
         self.smoothing.kernel_name = kn
         self.smoothing.density_kernel[st] = kn
@@ -1357,6 +1425,11 @@ class PointCloud:
                 smoothing_tensors_eigvecs = _fix_eigvec_sign(vecs[:, :, ::-1])
 
         self.smoothing.at_particles = True
+        # assigned values were not computed from the particles
+        self.smoothing.origin.pop(
+            "smoothing_tensors" if structure == "covariant" else "smoothing_lengths",
+            None,
+        )
         self._reset_densities()
 
         if smoothing_tensors_eigvals is not None:
@@ -1525,7 +1598,7 @@ class PointCloud:
         ghost_density = push_to_ghosts(self.comm, ghost_info, density)
         combined_density = self._combined_local_and_ghost(density, ghost_density)
         # per-particle m_j / rho_j; the backends gather it through nn_inds
-        weights_over_density = combined_weights / (combined_density + 1e-8)
+        weights_over_density = divide_or_zero(combined_weights, combined_density)
         ghost_h = push_to_ghosts(self.comm, ghost_info, h_local)
         combined_h = self._combined_local_and_ghost(h_local, ghost_h)
         if not cacheable:
@@ -1534,7 +1607,7 @@ class PointCloud:
         self._ghost_smoothing_cache[structure] = (key, result)
         return result
 
-    def _interpolate_local(
+    def _local_interpolation_inputs(
         self,
         query_positions_local: npt.NDArray[np.floating],
         ghost_info: GhostInfo,
@@ -1542,8 +1615,8 @@ class PointCloud:
         fields_sizes: list[int],
         mode: InterpolationMode,
         structure_temp: Structure,
-    ) -> npt.NDArray[np.floating]:
-        """Interpolate `fields` at this rank's targets (rank-local result).
+    ) -> dict[str, Any]:
+        """Backend arguments to interpolate `fields` at this rank's targets.
 
         `ghost_info` holds the targets' neighbor lists into the local
         particles followed by its ghosts; the ghosts' fields, densities and
@@ -1567,9 +1640,7 @@ class PointCloud:
             ghost_info, structure_temp, combined_weights
         )
 
-        return execution._dispatch(
-            "interpolate",
-            backend=self.backend,
+        return dict(
             kernel_name=self.smoothing.density_kernel[structure_temp],
             dim=self.dim,
             query_positions=query_positions_local,
@@ -1583,6 +1654,58 @@ class PointCloud:
             structure=structure_temp,
             cache=backend_cache,
         )
+
+    def _interpolation_inputs(
+        self, fields, query_positions, mode, structure
+    ) -> tuple[dict[str, Any], GhostInfo]:
+        """Check the arguments of :meth:`interpolate`; return the backend's.
+
+        Finds the neighbours of the query positions, if given. Also returns
+        the ghosts of the targets.
+        """
+        check_interpolation_mode(mode, self.dim)
+        structure_temp = self._resolve_structure(structure)
+        check_particle_structure(structure_temp, "interpolation")
+        # a density implies smoothing data at the particles and their neighbors
+        self._check_density_computed(structure_temp)
+        kernel_name = self.smoothing.density_kernel[structure_temp]
+        num_neighbors = self.smoothing.num_neighbors
+
+        fields, fields_sizes = self._resolve_fields(fields)
+        self._check_field_dimensionality(mode, fields_sizes)
+
+        if not self._has_query_positions(query_positions):
+            if self.ghosts.nn_inds.shape[1] != num_neighbors:
+                raise ValueError(
+                    f"The neighbor lists ({self.ghosts.nn_inds.shape[1]} neighbors, "
+                    "from the last 'find_neighbors' call) do not match the smoothing "
+                    f"data ({num_neighbors} neighbors); call 'compute_smoothing' and "
+                    "'compute_density' again."
+                )
+            self._print_interpolation(
+                mode, "particle positions", structure_temp, kernel_name
+            )
+            inputs = self._local_interpolation_inputs(
+                self.decomposition.local_positions,
+                self.ghosts,
+                fields,
+                fields_sizes,
+                mode,
+                structure_temp,
+            )
+            return inputs, self.ghosts
+
+        query_ghosts = self._route_queries(query_positions, num_neighbors)
+        self._print_interpolation(mode, "query positions", structure_temp, kernel_name)
+        inputs = self._local_interpolation_inputs(
+            self.query_routing.local_positions,
+            query_ghosts,
+            fields,
+            fields_sizes,
+            mode,
+            structure_temp,
+        )
+        return inputs, query_ghosts
 
     def interpolate(
         self,
@@ -1687,47 +1810,222 @@ class PointCloud:
         >>> curl = pc.interpolate('velocity', query_positions, mode='curl')
 
         """
-        check_interpolation_mode(mode, self.dim)
-        structure_temp = self._resolve_structure(structure)
-        check_particle_structure(structure_temp, "interpolation")
-        # a density implies smoothing data at the particles and their neighbors
-        self._check_density_computed(structure_temp)
-        kernel_name = self.smoothing.density_kernel[structure_temp]
-        num_neighbors = self.smoothing.num_neighbors
+        inputs, _ = self._interpolation_inputs(fields, query_positions, mode, structure)
+        return execution._dispatch("interpolate", backend=self.backend, **inputs)
 
-        fields, fields_sizes = self._resolve_fields(fields)
-        self._check_field_dimensionality(mode, fields_sizes)
+    def _prepare_deposit(
+        self,
+        fields,
+        averaged,
+        gridnums,
+        *,
+        extent,
+        adaptive,
+        kernel_name,
+        structure,
+        plane_projection,
+        plane_center,
+        integration_method,
+        eta_crit,
+    ) -> "_PreparedDeposit":
+        """Backend arguments of :meth:`deposit` for this rank's particles.
 
-        if not self._has_query_positions(query_positions):
-            if self.ghosts.nn_inds.shape[1] != num_neighbors:
-                raise ValueError(
-                    f"The neighbor lists ({self.ghosts.nn_inds.shape[1]} neighbors, "
-                    "from the last 'find_neighbors' call) do not match the smoothing "
-                    f"data ({num_neighbors} neighbors); call 'compute_smoothing' and "
-                    "'compute_density' again."
-                )
-            self._print_interpolation(
-                mode, "particle positions", structure_temp, kernel_name
-            )
-            return self._interpolate_local(
-                self.decomposition.local_positions,
-                self.ghosts,
-                fields,
-                fields_sizes,
-                mode,
-                structure_temp,
-            )
-
-        query_ghosts = self._route_queries(query_positions, num_neighbors)
-        self._print_interpolation(mode, "query positions", structure_temp, kernel_name)
-        return self._interpolate_local(
-            self.query_routing.local_positions,
-            query_ghosts,
-            fields,
-            fields_sizes,
-            mode,
-            structure_temp,
+        Selects the particles inside `extent`, projects them onto the plane
+        and collects their smoothing data. Arguments as in :meth:`deposit`.
+        """
+        kernel_name_temp, structure_temp = self._resolve_deposition_options(
+            adaptive, kernel_name, structure
         )
+        # fields=None: mass-only deposition (weights grid only, F=0 -- every
+        # backend kernel already skips its per-field loop for F=0).
+        weights_only = fields is None
+        if weights_only:
+            if np.any(averaged):
+                raise ValueError("'averaged' must be False when fields=None")
+            fields = np.empty(
+                (self.decomposition.local_positions.shape[0], 0), np.float32
+            )
+            fields_sizes = []
+        else:
+            fields, fields_sizes = self._resolve_fields(fields, dtype=np.float32)
+        averaged = self._resolve_averaged(averaged, fields_sizes)
+
+        # axes: coordinate plane; basis: tilted plane (non-periodic)
+        axes, basis = _resolve_plane_projection(plane_projection, self.dim)
+        plane = axes if basis is None else basis
+        if plane_center is not None and basis is None:
+            raise ValueError(
+                "'plane_center' is only used with a tilted 'plane_projection' "
+                "(basis vectors)"
+            )
+        if basis is not None and adaptive and structure_temp == "separable":
+            raise ValueError(
+                "separable kernels are not rotation-invariant: a tilted "
+                "'plane_projection' needs the 'isotropic' or 'covariant' "
+                "structure (or adaptive=False)"
+            )
+
+        if basis is not None:
+            idx_local, pos_temp, d_lens = self._tilted_plane_positions(
+                basis, extent, plane_center
+            )
+            periodic = False
+        elif extent is None:
+            if self.boxsize is None:
+                raise ValueError("Either 'boxsize' must be set or 'extent' provided")
+
+            box = np.atleast_1d(self.boxsize).astype(np.float32)
+            if box.size == 1:
+                box = np.repeat(box, self.dim)
+            domain_min, domain_max, periodic = (
+                np.zeros(self.dim, dtype=np.float32),
+                box,
+                bool(self.periodic),
+            )
+        else:
+            # an explicit extent always wins over boxsize: non-periodic grid
+            # spanning exactly [min, max] per axis, whether or not the cloud
+            # was built with a (periodic) boxsize
+            ext = np.asarray(extent, dtype=np.float32)
+            if ext.shape != (self.dim, 2):
+                raise ValueError(
+                    f"'extent' must have shape ({self.dim}, 2), got {ext.shape}"
+                )
+            if np.any(ext[:, 1] <= ext[:, 0]):
+                raise ValueError(
+                    f"'extent' needs max > min on every axis, got {ext.tolist()}"
+                )
+            domain_min, domain_max, periodic = ext[:, 0], ext[:, 1], False
+
+        if basis is None:
+            d_lens = domain_max - domain_min
+
+            # idx_local selects this rank's particles inside the extent.
+            # Without an extent every (wrapped) particle is inside, and
+            # slice(None) keeps all gathers below views instead of copies.
+            local_positions = self.decomposition.local_positions
+            if extent is None:
+                idx_local = slice(None)
+            else:
+                # column-wise: np.all(..., axis=1) over a length-D axis is
+                # pathologically slow in numpy
+                mask = np.ones(local_positions.shape[0], dtype=bool)
+                for d in range(self.dim):
+                    col = local_positions[:, d]
+                    mask &= (col >= domain_min[d]) & (col <= domain_max[d])
+                idx_local = slice(None) if mask.all() else np.flatnonzero(mask)
+            pos_temp = local_positions[idx_local]
+            if np.any(domain_min != 0):
+                pos_temp = pos_temp - domain_min
+        weights_temp = self.decomposition.local_weights[idx_local]
+        fields_temp = fields[idx_local]
+
+        if axes is not None:
+            # coordinate plane: keep the two axes
+            pos_temp = np.take(pos_temp, axes, axis=1)
+            d_lens = np.take(d_lens, axes).astype(np.float32)
+
+        # resolve deposition dimension and gridnums
+        dep_dim = pos_temp.shape[1]
+        gridnums_temp = self._resolve_gridnums(gridnums, dep_dim)
+
+        h = h_vals = h_vecs = None
+        if adaptive:
+            h, h_vals, h_vecs = self._prepare_deposition_smoothing(
+                structure_temp,
+                idx_local,
+                dep_dim,
+                plane,
+            )
+
+        deposit_kwargs = {
+            "particle_positions": pos_temp,
+            "particle_fields": fields_temp,
+            "particle_weights": weights_temp,
+            "boxsizes": d_lens,
+            "gridnums": gridnums_temp,
+            "adaptive": adaptive,
+            "structure": structure_temp,
+            "periodic": periodic,
+            "kernel_name": kernel_name_temp,
+            "integration_method": integration_method,
+            "eta_crit": eta_crit,
+        }
+        if plane is not None and structure_temp in (
+            "isotropic",
+            "covariant",
+        ):
+            # the line-of-sight integral of the 3D kernel; separable kernels
+            # and fixed-grid stencils project exactly as they are
+            deposit_kwargs["projected"] = True
+
+        if adaptive:
+            if structure_temp in ("separable", "isotropic"):
+                deposit_kwargs["particle_hsml"] = h
+            else:
+                deposit_kwargs["particle_hmat_eigvecs"] = h_vecs
+                deposit_kwargs["particle_hmat_eigvals"] = h_vals
+
+        return _PreparedDeposit(
+            kwargs=deposit_kwargs,
+            averaged=averaged,
+            fields_sizes=fields_sizes,
+            weights_only=weights_only,
+            index=idx_local,
+            plane=plane,
+        )
+
+    def _deposit_grids(self, prepared, gather_to_root=True, root=0, brick=None):
+        """Deposit this rank's particles and sum the grids of all ranks.
+
+        Returns the fields and weights grids, None on ranks that do not
+        receive them. Arguments as in :meth:`deposit`.
+        """
+        if brick is None:
+            brick = gather_to_root and self.backend == "quadrants"
+        if self.size == 1:
+            grids = execution._dispatch(
+                "deposit", backend=self.backend, **prepared.kwargs
+            )
+        elif brick:
+            # every rank deposits onto its own brick; root sums the bricks
+            *grids, offset = execution._dispatch(
+                "deposit", backend=self.backend, brick=True, **prepared.kwargs
+            )
+            grids = execution._sum_bricks(
+                self.comm,
+                grids,
+                offset,
+                prepared.kwargs["gridnums"],
+                root=root if gather_to_root else 0,
+                to_all=not gather_to_root,
+            )
+        else:
+            # every rank deposits onto a full grid; the grids are summed onto
+            # `root` only or onto every rank
+            grids = execution._dispatch(
+                "deposit", backend=self.backend, **prepared.kwargs
+            )
+            if gather_to_root:
+                grids = execution._reduce_sum_to_root(self.comm, grids, root=root)
+            else:
+                grids = execution._reduce_sum(self.comm, grids)
+        return grids
+
+    @staticmethod
+    def _finish_deposit(grids, prepared, return_weights):
+        """Average the summed grids where requested; the return value of `deposit`."""
+        fields_grid, weights_grid = grids
+
+        if prepared.weights_only:
+            return weights_grid
+
+        if fields_grid is not None:
+            for i, avg in enumerate(prepared.averaged):
+                if avg:
+                    fields_grid[i] = divide_or_zero(fields_grid[i], weights_grid)
+
+        return (fields_grid, weights_grid) if return_weights else fields_grid
 
     def deposit(
         self,
@@ -1878,138 +2176,22 @@ class PointCloud:
         only.
 
         """
-        kernel_name_temp, structure_temp = self._resolve_deposition_options(
-            adaptive, kernel_name, structure
+        prepared = self._prepare_deposit(
+            fields,
+            averaged,
+            gridnums,
+            extent=extent,
+            adaptive=adaptive,
+            kernel_name=kernel_name,
+            structure=structure,
+            plane_projection=plane_projection,
+            plane_center=plane_center,
+            integration_method=integration_method,
+            eta_crit=eta_crit,
         )
-        # fields=None: mass-only deposition (weights grid only, F=0 -- every
-        # backend kernel already skips its per-field loop for F=0).
-        weights_only = fields is None
-        if weights_only:
-            if np.any(averaged):
-                raise ValueError("'averaged' must be False when fields=None")
-            fields = np.empty(
-                (self.decomposition.local_positions.shape[0], 0), np.float32
-            )
-            fields_sizes = []
-        else:
-            fields, fields_sizes = self._resolve_fields(fields, dtype=np.float32)
-        averaged = self._resolve_averaged(averaged, fields_sizes)
-
-        # axes: coordinate plane; basis: tilted plane (non-periodic)
-        axes, basis = _resolve_plane_projection(plane_projection, self.dim)
-        plane = axes if basis is None else basis
-        if plane_center is not None and basis is None:
-            raise ValueError(
-                "'plane_center' is only used with a tilted 'plane_projection' "
-                "(basis vectors)"
-            )
-        if basis is not None and adaptive and structure_temp == "separable":
-            raise ValueError(
-                "separable kernels are not rotation-invariant: a tilted "
-                "'plane_projection' needs the 'isotropic' or 'covariant' "
-                "structure (or adaptive=False)"
-            )
-
-        if basis is not None:
-            idx_local, pos_temp, d_lens = self._tilted_plane_positions(
-                basis, extent, plane_center
-            )
-            periodic = False
-        elif extent is None:
-            if self.boxsize is None:
-                raise ValueError("Either 'boxsize' must be set or 'extent' provided")
-
-            box = np.atleast_1d(self.boxsize).astype(np.float32)
-            if box.size == 1:
-                box = np.repeat(box, self.dim)
-            domain_min, domain_max, periodic = (
-                np.zeros(self.dim, dtype=np.float32),
-                box,
-                bool(self.periodic),
-            )
-        else:
-            # an explicit extent always wins over boxsize: non-periodic grid
-            # spanning exactly [min, max] per axis, whether or not the cloud
-            # was built with a (periodic) boxsize
-            ext = np.asarray(extent, dtype=np.float32)
-            if ext.shape != (self.dim, 2):
-                raise ValueError(
-                    f"'extent' must have shape ({self.dim}, 2), got {ext.shape}"
-                )
-            if np.any(ext[:, 1] <= ext[:, 0]):
-                raise ValueError(
-                    f"'extent' needs max > min on every axis, got {ext.tolist()}"
-                )
-            domain_min, domain_max, periodic = ext[:, 0], ext[:, 1], False
-
-        if basis is None:
-            d_lens = domain_max - domain_min
-
-            # idx_local selects this rank's particles inside the extent.
-            # Without an extent every (wrapped) particle is inside, and
-            # slice(None) keeps all gathers below views instead of copies.
-            local_positions = self.decomposition.local_positions
-            if extent is None:
-                idx_local = slice(None)
-            else:
-                # column-wise: np.all(..., axis=1) over a length-D axis is
-                # pathologically slow in numpy
-                mask = np.ones(local_positions.shape[0], dtype=bool)
-                for d in range(self.dim):
-                    col = local_positions[:, d]
-                    mask &= (col >= domain_min[d]) & (col <= domain_max[d])
-                idx_local = slice(None) if mask.all() else np.flatnonzero(mask)
-            pos_temp = local_positions[idx_local]
-            if np.any(domain_min != 0):
-                pos_temp = pos_temp - domain_min
-        weights_temp = self.decomposition.local_weights[idx_local]
-        fields_temp = fields[idx_local]
-
-        if axes is not None:
-            # coordinate plane: keep the two axes
-            pos_temp = np.take(pos_temp, axes, axis=1)
-            d_lens = np.take(d_lens, axes).astype(np.float32)
-
-        # resolve deposition dimension and gridnums
-        dep_dim = pos_temp.shape[1]
-        gridnums_temp = self._resolve_gridnums(gridnums, dep_dim)
-
-        h = h_vals = h_vecs = None
-        if adaptive:
-            h, h_vals, h_vecs = self._prepare_deposition_smoothing(
-                structure_temp,
-                idx_local,
-                dep_dim,
-                plane,
-            )
-
-        deposit_kwargs = {
-            "particle_positions": pos_temp,
-            "particle_fields": fields_temp,
-            "particle_weights": weights_temp,
-            "boxsizes": d_lens,
-            "gridnums": gridnums_temp,
-            "adaptive": adaptive,
-            "structure": structure_temp,
-            "periodic": periodic,
-            "kernel_name": kernel_name_temp,
-            "integration_method": integration_method,
-            "eta_crit": eta_crit,
-        }
-        if plane is not None and structure_temp in (
-            "isotropic",
-            "covariant",
-        ):
-            # the line-of-sight integral of the 3D kernel; separable kernels
-            # and fixed-grid stencils project exactly as they are
-            deposit_kwargs["projected"] = True
-
-        if adaptive:
-            if structure_temp in ("separable", "isotropic"):
-                deposit_kwargs["particle_hsml"] = h
-            else:
-                deposit_kwargs["particle_hmat_eigvecs"] = h_vecs
-                deposit_kwargs["particle_hmat_eigvals"] = h_vals
+        deposit_kwargs = prepared.kwargs
+        structure_temp = deposit_kwargs["structure"]
+        kernel_name_temp = deposit_kwargs["kernel_name"]
 
         if self.verbose and self.rank == 0:
             structure_prefix = f"{structure_temp} " if structure_temp else ""
@@ -2017,43 +2199,5 @@ class PointCloud:
                 f"[smudgy] Depositing using {structure_prefix}'{kernel_name_temp}' kernel"
             )
 
-        if brick is None:
-            brick = gather_to_root and self.backend == "quadrants"
-        if self.size == 1:
-            grids = execution._dispatch(
-                "deposit", backend=self.backend, **deposit_kwargs
-            )
-        elif brick:
-            # every rank deposits onto its own brick; root sums the bricks
-            *grids, offset = execution._dispatch(
-                "deposit", backend=self.backend, brick=True, **deposit_kwargs
-            )
-            grids = execution._sum_bricks(
-                self.comm,
-                grids,
-                offset,
-                gridnums_temp,
-                root=root if gather_to_root else 0,
-                to_all=not gather_to_root,
-            )
-        else:
-            # every rank deposits onto a full grid; the grids are summed onto
-            # `root` only or onto every rank
-            grids = execution._dispatch(
-                "deposit", backend=self.backend, **deposit_kwargs
-            )
-            if gather_to_root:
-                grids = execution._reduce_sum_to_root(self.comm, grids, root=root)
-            else:
-                grids = execution._reduce_sum(self.comm, grids)
-        fields_grid, weights_grid = grids
-
-        if weights_only:
-            return weights_grid
-
-        if fields_grid is not None:
-            for i, avg in enumerate(averaged):
-                if avg:
-                    fields_grid[i] /= weights_grid + 1e-10
-
-        return (fields_grid, weights_grid) if return_weights else fields_grid
+        grids = self._deposit_grids(prepared, gather_to_root, root, brick)
+        return self._finish_deposit(grids, prepared, return_weights)
