@@ -1,7 +1,14 @@
 """Differentiable :meth:`smudgy.PointCloud.compute_density`."""
 
+from ..ghosts import add_from_ghosts
 from ._chain import smoothing_chain
-from ._common import _SMOOTHING, _check_supported, _cotangent, _resolve_wrt
+from ._common import (
+    _SMOOTHING,
+    _check_supported,
+    _cotangent,
+    _on_all_ranks,
+    _resolve_wrt,
+)
 
 
 def compute_density(
@@ -9,7 +16,7 @@ def compute_density(
 ):
     """Compute densities like :meth:`smudgy.PointCloud.compute_density`, with pullback.
 
-    So far on a single rank, with the ``"quadrants"`` backend.
+    Needs the ``"quadrants"`` backend.
 
     Parameters
     ----------
@@ -68,14 +75,15 @@ def compute_density(
     pc.compute_density(kernel_name, structure)
     density = getattr(pc.smoothing, f"density_{structure}")
     smoothing_only = not {"positions", "weights"} & {*wrt}
-    shape = density.shape
+    shape, ghosts = density.shape, pc.smoothing.ghosts
 
     def pullback(cotangent):
+        cotangent = _on_all_ranks(pc, _cotangent, cotangent, shape, "density")
         grad_queries, grad_positions, grad_weights, grad_smoothing = density_vjp(
-            _cotangent(cotangent, shape, "density"),
-            smoothing_only=smoothing_only,
-            **inputs,
+            cotangent, smoothing_only=smoothing_only, **inputs
         )
+        grad_positions = add_from_ghosts(pc.comm, ghosts, grad_positions)
+        grad_weights = add_from_ghosts(pc.comm, ghosts, grad_weights)
         grads = {
             "positions": grad_queries + grad_positions,  # the queries are the particles
             "weights": grad_weights,

@@ -16,8 +16,6 @@ def _check_supported(pc):
     """Raise NotImplementedError for what has no adjoint yet."""
     if pc.backend != "quadrants":
         raise NotImplementedError("smudgy.diff needs the 'quadrants' backend")
-    if pc.size > 1:
-        raise NotImplementedError("smudgy.diff does not support several MPI ranks yet")
 
 
 def _resolve_wrt(wrt, kernel_name, has_fields, structure, extra=(), chain=None):
@@ -71,6 +69,22 @@ def _resolve_wrt(wrt, kernel_name, has_fields, structure, extra=(), chain=None):
             "smoothing, unless freeze_smoothing=True)"
         )
     return wrt
+
+
+def _on_all_ranks(pc, function, *args):
+    """Call `function` on this rank; if it fails on any rank, raise on all of them.
+
+    A rank that stopped alone would leave the others waiting for it.
+    """
+    if pc.size == 1:
+        return function(*args)
+    result = message = None
+    try:
+        result = function(*args)
+    except (TypeError, ValueError) as err:
+        message = str(err)
+    pc._raise_together(message)
+    return result
 
 
 def _cotangent(array, shape, name):

@@ -2,7 +2,7 @@
 
 Delete when §D is merged. Branch `dev_diff`, created from `dev-mpi-decomp` @ 9a93354. Written 2026-12-25.
 Replaces the approach in TODO §D where the two differ (see "Changes to TODO §D").
-Status: decisions taken (section 6); phases 0-3 and step 14 done (2026-12-26), step 9 is optional; next: step 13 (device arrays) or phase 5 (MPI).
+Status: decisions taken (section 6); phases 0-3, step 14 and phase 5 done (2026-12-26); steps 9 and 13 are optional; next: phase 6 (JAX, PyTorch).
 
 ## 1. Summary
 
@@ -93,8 +93,8 @@ Forward here is a simplified prototype kernel, not the package one. The deposit 
 **Smoothing.** `h_i = |x_i − x_k|` with k the K-th neighbour: h̄_i goes to those two particles.
 `ζ_max` works the same way, through the outermost neighbour.
 
-**MPI.** Adjoint of `push_to_ghosts` = reverse `Alltoallv` + add into `export_local_index`. Adjoint of the grid sum = send each rank its
-part of the grid cotangent.
+**MPI.** Adjoint of `push_to_ghosts` = reverse `Alltoallv` + add into `export_local_index`. Adjoint of the grid sum = send each rank the
+grid cotangent.
 
 ## 6. Decisions
 
@@ -187,7 +187,12 @@ One commit per step. Each step: full test suite, golden snapshot unchanged, fini
     Open: the sampled branch (`eta < eta_crit`), 4.5 on Metal.
 
 **Phase 5: MPI**
-15. Ghost and grid-sum adjoints; gradients in the local particle order (`gather_particles` gives the original order).
+15. **Done.** All functions work on several ranks. `add_from_ghosts` (adjoint of `push_to_ghosts`) returns what a rank accumulated for
+    its ghosts to their owners. Gradients are in the local particle order (`gather_particles` gives the original order).
+    The grid cotangent is read on `root`, or with `gather_to_root=False` passed identically by every rank. A wrong cotangent on one
+    rank raises on all. Gradients on 2 and 4 ranks equal those on 1 to 6e-7 (`test_mpi_diff.py`).
+    Limit: in the pullback of `deposit` every rank holds the full grid (broadcast). Bricks, as in the forward pass, would avoid that.
+    Not run on a cluster or with several GPUs yet.
 
 **Phase 6: users**
 16. PyTorch / JAX wrapper, tutorial (recover positions from a map), docs, merge into `dev`.

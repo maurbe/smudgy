@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .ghosts import GhostInfo
+
 
 @dataclass(frozen=True)
 class SmoothingOrigin:
@@ -14,15 +16,14 @@ class SmoothingOrigin:
     results : tuple of np.ndarray
         The computed arrays. If the current ones are others, they were
         replaced and this origin does not apply to them.
-    nn_inds, nn_dists : np.ndarray
-        The neighbour lists that were used.
+    ghosts : GhostInfo
+        The neighbour lists that were used, and the ghosts they refer to.
     tensor_options : dict
         Options of the smoothing tensors.
     """
 
     results: tuple
-    nn_inds: np.ndarray
-    nn_dists: np.ndarray
+    ghosts: GhostInfo
     tensor_options: dict
 
 
@@ -67,6 +68,8 @@ class SmoothingInfo:
         Positions of the ghost particles referenced by ``nn_inds``.
     ghost_weights : np.ndarray
         Weights of the ghost particles referenced by ``nn_inds``.
+    ghosts : GhostInfo
+        The ghost exchange that ``nn_inds`` and the ghosts above come from.
     origin : dict
         What ``"smoothing_lengths"`` and ``"smoothing_tensors"`` were computed
         from, as :class:`SmoothingOrigin`; no entry for assigned values.
@@ -89,4 +92,5 @@ class SmoothingInfo:
     density_covariant: np.ndarray = None
     ghost_positions: np.ndarray = None
     ghost_weights: np.ndarray = None
+    ghosts: GhostInfo = None
     origin: dict = field(default_factory=dict)

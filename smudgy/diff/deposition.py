@@ -11,6 +11,7 @@ from ._common import (
     _SMOOTHING,
     _check_supported,
     _cotangent,
+    _on_all_ranks,
     _resolve_wrt,
     _split_fields,
 )
@@ -73,12 +74,14 @@ def deposit(
     integration_method="midpoint",
     eta_crit=4.0,
     return_weights=False,
+    gather_to_root=True,
+    root=0,
     wrt=None,
     freeze_smoothing=False,
 ):
     """Deposit like :meth:`smudgy.PointCloud.deposit` and return its pullback.
 
-    So far on a single rank, with the ``"quadrants"`` backend.
+    Needs the ``"quadrants"`` backend.
 
     Parameters
     ----------
@@ -88,6 +91,9 @@ def deposit(
         See :meth:`smudgy.PointCloud.deposit`.
     plane_projection, plane_center, integration_method, eta_crit, return_weights
         See :meth:`smudgy.PointCloud.deposit`.
+    gather_to_root, root
+        See :meth:`smudgy.PointCloud.deposit`; they also set where the
+        pullback reads the cotangent (see below).
     wrt : str or sequence of str, optional
         Inputs to differentiate with respect to: any of ``"positions"``,
         ``"weights"``, ``"fields"`` (if given), ``"smoothing_lengths"``
@@ -113,6 +119,10 @@ def deposit(
         weights)`` with ``return_weights=True``, where None stands for zero.
         It can be called repeatedly. The particle arrays are not copied: do
         not modify them in place before the last call.
+
+        On several MPI ranks, `cotangent` is only read on `root`. With
+        ``gather_to_root=False`` every rank passes the same array: the
+        derivatives of the one loss, not of a part of it.
 
     Notes
     -----
@@ -144,6 +154,8 @@ def deposit(
     value when a particle touches an empty cell. The gradient does not see
     these jumps, and it can be large for particles that barely touch a cell
     holding little other weight (at the edge of the particle distribution).
+
+    On several MPI ranks, every rank holds the full grids during the pullback.
 
     Examples
     --------
@@ -179,16 +191,17 @@ def deposit(
     chained = chain is not None and chain.needed(wrt)
     needs_smoothing = chained or _SMOOTHING[structure] in wrt
 
-    grids = execution._dispatch("deposit", backend=pc.backend, **inputs)
+    grids = pc._deposit_grids(prepared, gather_to_root, root)
     fields_grid, weights_grid = grids
     value = pc._finish_deposit(grids, prepared, return_weights)
 
     # copies, since the caller may modify the returned grids
     mean = saved_weights_grid = None
-    if average.any():
+    has_grids = weights_grid is not None  # only on root, with gather_to_root
+    if has_grids and average.any():
         mean, saved_weights_grid = fields_grid[average], weights_grid.copy()
 
-    grid_shape = weights_grid.shape
+    grid_shape = tuple(int(n) for n in inputs["gridnums"])
     n_particles, plane = pc.positions.shape[0], prepared.plane
     particles = (
         inputs["particle_positions"],
@@ -204,8 +217,13 @@ def deposit(
             tensors = pc.smoothing.smoothing_tensors[prepared.index]
     if structure in ("isotropic", "covariant"):
         options["eta_crit"] = eta_crit
-        sampled = adjoint.sampled_fraction(smoothing, boxsizes, grid_shape, **options)
-        if sampled and (needs_smoothing or "positions" in wrt):
+        n_deposited = len(smoothing[0])
+        sampled = n_deposited * adjoint.sampled_fraction(
+            smoothing, boxsizes, grid_shape, **options
+        )
+        sampled, n_deposited = np.sum(pc.comm.allgather((sampled, n_deposited)), axis=0)
+        sampled = sampled / max(n_deposited, 1)
+        if pc.rank == 0 and sampled and (needs_smoothing or "positions" in wrt):
             warnings.warn(
                 f"{100 * sampled:.2g}% of the particles have kernels narrower than "
                 f"eta_crit={eta_crit:g} cells: their gradients with respect to "
@@ -217,7 +235,10 @@ def deposit(
         options["projected"] = plane is not None
     fields_shape = (average.size, *grid_shape)
 
-    def pullback(cotangent):
+    def grid_cotangents(cotangent):
+        """Cotangents of the summed fields and weights grids."""
+        if not has_grids:
+            return None, None
         if weights_only:
             cot_fields, cot_weights = None, cotangent
         elif return_weights:
@@ -233,6 +254,17 @@ def deposit(
         if mean is not None:
             cot_fields, cot_weights = _average_vjp(
                 cot_fields, cot_weights, average, mean, saved_weights_grid
+            )
+        return cot_fields, cot_weights
+
+    def pullback(cotangent):
+        cot_fields, cot_weights = _on_all_ranks(pc, grid_cotangents, cotangent)
+        if gather_to_root:
+            cot_fields = execution._bcast_array(
+                pc.comm, cot_fields, fields_shape, np.float32, root
+            )
+            cot_weights = execution._bcast_array(
+                pc.comm, cot_weights, grid_shape, np.float32, root
             )
 
         rest = (boxsizes, cot_fields, cot_weights)

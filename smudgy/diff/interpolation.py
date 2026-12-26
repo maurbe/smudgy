@@ -3,11 +3,13 @@
 import numpy as np
 
 from .. import execution
+from ..ghosts import add_from_ghosts
 from ._chain import smoothing_chain
 from ._common import (
     _SMOOTHING,
     _check_supported,
     _cotangent,
+    _on_all_ranks,
     _resolve_wrt,
     _split_fields,
 )
@@ -28,8 +30,7 @@ def interpolate(
 ):
     """Interpolate like :meth:`smudgy.PointCloud.interpolate`, with pullback.
 
-    So far on a single rank, with the ``"quadrants"`` backend and
-    ``mode="field"``.
+    Needs the ``"quadrants"`` backend; only ``mode="field"``.
 
     Parameters
     ----------
@@ -56,13 +57,17 @@ def interpolate(
     Returns
     -------
     value : np.ndarray
-        Interpolated fields, shape (M, C).
+        Interpolated fields, shape (M, C). On several MPI ranks, those of the
+        query points on this rank, see :meth:`smudgy.PointCloud.interpolate`.
     pullback : callable
         ``pullback(cotangent)`` takes the derivatives of a scalar loss with
         respect to `value` and returns a dict with one float32 gradient per
         entry of `wrt`, each shaped like its input; ``"fields"`` is a list if
         `fields` is one. It can be called repeatedly. The particle arrays are
-        not copied: do not modify them in place before the last call.
+        not copied: do not modify them in place before the last call. The
+        gradient of ``"query_positions"`` has the row order of `value`: on
+        several ranks, collect both with ``pc.gather_queries`` before the next
+        call with query positions.
 
     Notes
     -----
@@ -94,11 +99,11 @@ def interpolate(
     _check_supported(pc)
     if mode != "field":
         raise NotImplementedError("smudgy.diff.interpolate only supports mode='field'")
-    at_particles = query_positions is None
+    at_particles = not pc._has_query_positions(query_positions)
     if at_particles and wrt is not None and "query_positions" in np.atleast_1d(wrt):
         raise ValueError("'query_positions' in 'wrt', but query_positions=None")
     structure = pc._resolve_structure(structure)
-    inputs = pc._interpolation_inputs(fields, query_positions, mode, structure)
+    inputs, ghosts = pc._interpolation_inputs(fields, query_positions, mode, structure)
     chain = None if freeze_smoothing else smoothing_chain(pc, structure)
     if not freeze_density and wrt is not None and "density" in np.atleast_1d(wrt):
         raise ValueError(
@@ -118,11 +123,12 @@ def interpolate(
     )
     if through_density:
         density_inputs = pc._density_inputs(kernel_name, structure)
+        density_ghosts = pc.smoothing.ghosts
 
     value = execution._dispatch("interpolate", backend=pc.backend, **inputs)
     shape = value.shape
-    volumes = inputs["weights"]
     density = getattr(pc.smoothing, f"density_{structure}")
+    volumes = inputs["weights"][: density.shape[0]]  # without the ghosts
     _, sizes = pc._resolve_fields(fields)
     options = dict(
         with_positions="positions" in wrt,
@@ -131,8 +137,10 @@ def interpolate(
     )
 
     def pullback(cotangent):
-        grad_queries, grad_positions, grad_volumes, grad_fields, grad_smoothing = (
-            field_vjp(_cotangent(cotangent, shape, "value"), **inputs, **options)
+        cotangent = _on_all_ranks(pc, _cotangent, cotangent, shape, "value")
+        grad_queries, *grads = field_vjp(cotangent, **inputs, **options)
+        grad_positions, grad_volumes, grad_fields, grad_smoothing = (
+            add_from_ghosts(pc.comm, ghosts, grad) for grad in grads
         )
         # volumes = weights / (density + eps)
         grad_weights = grad_volumes / (density + _DENSITY_EPS)
@@ -150,6 +158,8 @@ def interpolate(
             queries, positions, weights, smoothing = density_vjp(
                 grads["density"], **density_inputs
             )
+            positions = add_from_ghosts(pc.comm, density_ghosts, positions)
+            weights = add_from_ghosts(pc.comm, density_ghosts, weights)
             grads["positions"] = grads["positions"] + queries + positions
             grads["weights"] = grads["weights"] + weights
             grads[smoothing_name] = grad_smoothing = grad_smoothing + smoothing

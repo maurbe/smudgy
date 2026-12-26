@@ -1,7 +1,7 @@
 """Differentiable :meth:`smudgy.PointCloud.compute_smoothing`."""
 
 from ._chain import smoothing_chain
-from ._common import _SMOOTHING, _check_supported, _cotangent
+from ._common import _SMOOTHING, _check_supported, _cotangent, _on_all_ranks
 
 
 def compute_smoothing(
@@ -15,8 +15,8 @@ def compute_smoothing(
 ):
     """Compute smoothing like :meth:`smudgy.PointCloud.compute_smoothing`, with pullback.
 
-    So far on a single rank, with the ``"quadrants"`` backend, and only at the
-    particles (no ``query_positions``).
+    Needs the ``"quadrants"`` backend; only at the particles (no
+    ``query_positions``).
 
     Parameters
     ----------
@@ -73,6 +73,8 @@ def compute_smoothing(
     shape = smoothing.shape
 
     def pullback(cotangent):
-        return chain.pullback(_cotangent(cotangent, shape, "smoothing"))
+        return chain.pullback(
+            _on_all_ranks(pc, _cotangent, cotangent, shape, "smoothing")
+        )
 
     return smoothing, pullback

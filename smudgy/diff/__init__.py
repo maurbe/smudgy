@@ -13,6 +13,12 @@ gradients several times faster, and the neighbour search faster too::
 
     order = hilbert_argsort(hilbert_encode(x, x.min(axis=0), x.max(axis=0)))
     x, m, fields = x[order], m[order], fields[order]
+
+On several MPI ranks (which sort the particles by themselves), all functions
+and pullbacks are collective calls. Per-particle values, cotangents and
+gradients hold this rank's particles, in the order of ``pc.positions``;
+``pc.gather_particles(gradient)`` collects them in the original order. The
+loss is a single number: with rank-local values, the sum over the ranks.
 """
 
 from .density import compute_density

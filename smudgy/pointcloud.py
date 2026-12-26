@@ -980,14 +980,14 @@ class PointCloud:
                 if covariant
                 else (self.smoothing.smoothing_lengths,)
             ),
-            nn_inds=nn_inds_local,
-            nn_dists=nn_dists_local,
+            ghosts=ghost_info,
             tensor_options=dict(tensor_options),
         )
         self.smoothing.num_neighbors = num_neighbors_temp
         # the ghost set nn_inds refers to (not necessarily self.ghosts)
         self.smoothing.ghost_positions = ghost_info.ghost_positions
         self.smoothing.ghost_weights = ghost_info.ghost_weights
+        self.smoothing.ghosts = ghost_info
         self.smoothing.at_particles = at_particles
         self._reset_densities()
         self._check_neighbors(nn_inds_local, n_valid=combined_positions.shape[0])
@@ -1620,10 +1620,11 @@ class PointCloud:
 
     def _interpolation_inputs(
         self, fields, query_positions, mode, structure
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], GhostInfo]:
         """Check the arguments of :meth:`interpolate`; return the backend's.
 
-        Finds the neighbours of the query positions, if given.
+        Finds the neighbours of the query positions, if given. Also returns
+        the ghosts of the targets.
         """
         check_interpolation_mode(mode, self.dim)
         structure_temp = self._resolve_structure(structure)
@@ -1647,7 +1648,7 @@ class PointCloud:
             self._print_interpolation(
                 mode, "particle positions", structure_temp, kernel_name
             )
-            return self._local_interpolation_inputs(
+            inputs = self._local_interpolation_inputs(
                 self.decomposition.local_positions,
                 self.ghosts,
                 fields,
@@ -1655,10 +1656,11 @@ class PointCloud:
                 mode,
                 structure_temp,
             )
+            return inputs, self.ghosts
 
         query_ghosts = self._route_queries(query_positions, num_neighbors)
         self._print_interpolation(mode, "query positions", structure_temp, kernel_name)
-        return self._local_interpolation_inputs(
+        inputs = self._local_interpolation_inputs(
             self.query_routing.local_positions,
             query_ghosts,
             fields,
@@ -1666,6 +1668,7 @@ class PointCloud:
             mode,
             structure_temp,
         )
+        return inputs, query_ghosts
 
     def interpolate(
         self,
@@ -1770,7 +1773,7 @@ class PointCloud:
         >>> curl = pc.interpolate('velocity', query_positions, mode='curl')
 
         """
-        inputs = self._interpolation_inputs(fields, query_positions, mode, structure)
+        inputs, _ = self._interpolation_inputs(fields, query_positions, mode, structure)
         return execution._dispatch("interpolate", backend=self.backend, **inputs)
 
     def _prepare_deposit(
@@ -1934,6 +1937,43 @@ class PointCloud:
             index=idx_local,
             plane=plane,
         )
+
+    def _deposit_grids(self, prepared, gather_to_root=True, root=0, brick=None):
+        """Deposit this rank's particles and sum the grids of all ranks.
+
+        Returns the fields and weights grids, None on ranks that do not
+        receive them. Arguments as in :meth:`deposit`.
+        """
+        if brick is None:
+            brick = gather_to_root and self.backend == "quadrants"
+        if self.size == 1:
+            grids = execution._dispatch(
+                "deposit", backend=self.backend, **prepared.kwargs
+            )
+        elif brick:
+            # every rank deposits onto its own brick; root sums the bricks
+            *grids, offset = execution._dispatch(
+                "deposit", backend=self.backend, brick=True, **prepared.kwargs
+            )
+            grids = execution._sum_bricks(
+                self.comm,
+                grids,
+                offset,
+                prepared.kwargs["gridnums"],
+                root=root if gather_to_root else 0,
+                to_all=not gather_to_root,
+            )
+        else:
+            # every rank deposits onto a full grid; the grids are summed onto
+            # `root` only or onto every rank
+            grids = execution._dispatch(
+                "deposit", backend=self.backend, **prepared.kwargs
+            )
+            if gather_to_root:
+                grids = execution._reduce_sum_to_root(self.comm, grids, root=root)
+            else:
+                grids = execution._reduce_sum(self.comm, grids)
+        return grids
 
     @staticmethod
     def _finish_deposit(grids, prepared, return_weights):
@@ -2115,7 +2155,6 @@ class PointCloud:
         deposit_kwargs = prepared.kwargs
         structure_temp = deposit_kwargs["structure"]
         kernel_name_temp = deposit_kwargs["kernel_name"]
-        gridnums_temp = deposit_kwargs["gridnums"]
 
         if self.verbose and self.rank == 0:
             structure_prefix = f"{structure_temp} " if structure_temp else ""
@@ -2123,33 +2162,5 @@ class PointCloud:
                 f"[smudgy] Depositing using {structure_prefix}'{kernel_name_temp}' kernel"
             )
 
-        if brick is None:
-            brick = gather_to_root and self.backend == "quadrants"
-        if self.size == 1:
-            grids = execution._dispatch(
-                "deposit", backend=self.backend, **deposit_kwargs
-            )
-        elif brick:
-            # every rank deposits onto its own brick; root sums the bricks
-            *grids, offset = execution._dispatch(
-                "deposit", backend=self.backend, brick=True, **deposit_kwargs
-            )
-            grids = execution._sum_bricks(
-                self.comm,
-                grids,
-                offset,
-                gridnums_temp,
-                root=root if gather_to_root else 0,
-                to_all=not gather_to_root,
-            )
-        else:
-            # every rank deposits onto a full grid; the grids are summed onto
-            # `root` only or onto every rank
-            grids = execution._dispatch(
-                "deposit", backend=self.backend, **deposit_kwargs
-            )
-            if gather_to_root:
-                grids = execution._reduce_sum_to_root(self.comm, grids, root=root)
-            else:
-                grids = execution._reduce_sum(self.comm, grids)
+        grids = self._deposit_grids(prepared, gather_to_root, root, brick)
         return self._finish_deposit(grids, prepared, return_weights)

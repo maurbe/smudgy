@@ -53,7 +53,7 @@ def _field64(xq, x, v, f, h, nn, name, box):
 def test_matches_float64_reference(name, structure, dim, periodic):
     """Every gradient entry against float64 finite differences."""
     rng, pc, f, queries = _cloud(dim, structure, 40, 10, name, periodic)
-    inputs = pc._interpolation_inputs(f, queries, "field", structure)
+    inputs, _ = pc._interpolation_inputs(f, queries, "field", structure)
     nn, box = inputs["nn_inds"], BOX[:dim] if periodic else None
     cot = rng.normal(size=(30, 2)).astype(np.float32)
     got_q, got_x, got_v, got_f, got_h = field_vjp(cot, **inputs)
@@ -109,7 +109,7 @@ def test_finite_differences(structure, dim, at_particles):
     expected_names = {"positions", "weights", "fields", "density", SMOOTHING[structure]}
     assert {*grads} == expected_names | (set() if at_particles else {"query_positions"})
 
-    inputs = pc._interpolation_inputs(f, queries, "field", structure)
+    inputs, _ = pc._interpolation_inputs(f, queries, "field", structure)
     rho = np.float64(pc.get(f"density_{structure}"))
     m = np.float64(pc.weights)
 
@@ -159,7 +159,7 @@ def test_chain_with_density(structure):
     grads = pullback(cot)
     through_density = density_pullback(grads["density"])
     density_inputs = pc._density_inputs("wendland_c4", structure)
-    inputs = pc._interpolation_inputs(f, queries, "field", structure)
+    inputs, _ = pc._interpolation_inputs(f, queries, "field", structure)
 
     def loss(x, m):
         x, m = np.float32(x), np.float32(m)
