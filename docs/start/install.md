@@ -81,6 +81,17 @@ python -c "from mpi4py import MPI; print(MPI.Get_library_version())"
 
 The default `quadrants` backend runs on the GPU if one is available (CUDA, Metal or Vulkan) and falls back to the CPU otherwise. No additional installation is required beyond the GPU drivers; see {doc}`backends <../wiki/backend>` for how to choose the architecture explicitly.
 
+## PyTorch and JAX
+
+The {doc}`gradients <../wiki/differentiability>` of `smudgy` can be used from PyTorch and JAX. Both are optional and installed with
+
+```bash
+pip install "smudgy[torch]"
+pip install "smudgy[jax]"
+```
+
+If Python stops with `OMP: Error #15` on macOS when it imports `torch`, `numpy` comes from conda and `torch` from pip, and each brings its own OpenMP library. In an environment where both come from pip, this does not happen.
+
 ## Running the Test Suite
 
 After installation, it is recommended to run the test suite to verify your installation.

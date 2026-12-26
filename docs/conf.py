@@ -43,6 +43,9 @@ autodoc_mock_imports = [
     "mpi4py",
     "mpi4py.MPI",
     "quadrants",
+    # optional, only for smudgy.diff.torch and smudgy.diff.jax
+    "torch",
+    "jax",
 ]
 
 nb_execution_mode = "off"
