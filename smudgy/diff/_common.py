@@ -18,12 +18,15 @@ def _check_supported(pc):
         raise NotImplementedError("smudgy.diff needs the 'quadrants' backend")
 
 
-def _resolve_wrt(wrt, kernel_name, has_fields, structure, extra=(), chain=None):
+def _resolve_wrt(
+    wrt, kernel_name, has_fields, structure, extra=(), chain=None, derivative=False
+):
     """Return the validated tuple of the inputs to differentiate with respect to.
 
     `has_fields` is None for operations that take no fields; `extra` names
     further inputs of the operation. With a `chain` (from
     :func:`._chain.smoothing_chain`) the smoothing is no independent input.
+    `derivative` marks results that contain the kernel's gradient.
     """
     smoothing = _SMOOTHING[structure]
     if wrt is None:
@@ -58,13 +61,15 @@ def _resolve_wrt(wrt, kernel_name, has_fields, structure, extra=(), chain=None):
     stepwise = kernel_name == "ngp" or (
         kernel_name == "tophat" and structure != "separable"
     )
+    # the gradient of the spherical tsc kernel jumps at its edge
+    stepwise = stepwise or (derivative and kernel_name == "tsc")
     through_smoothing = chain.inputs if chain is not None else ()
     if stepwise and {"positions", "query_positions", smoothing, *through_smoothing} & {
         *wrt
     }:
         raise ValueError(
             f"{kernel_name!r} has no useful gradient with respect to positions and "
-            "smoothing (zero almost everywhere): use a smoother kernel, or "
+            "smoothing (the result changes in steps): use a smoother kernel, or "
             "only other inputs in 'wrt' (weights also change covariant "
             "smoothing, unless freeze_smoothing=True)"
         )
@@ -100,7 +105,8 @@ def _cotangent(array, shape, name):
 
 
 def _split_fields(grad, fields, sizes):
-    """Gradient of the stacked components (N, C) in the structure of `fields`."""
+    """Gradient of the stacked components (N, C) or (N, F, D), split like `fields`."""
+    grad = grad.reshape(len(grad), sum(sizes))
     parts = np.split(grad, np.cumsum(sizes)[:-1], axis=1)
     if isinstance(fields, list):
         return parts

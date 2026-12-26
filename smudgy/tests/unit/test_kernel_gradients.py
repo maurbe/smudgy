@@ -1,7 +1,7 @@
 """Kernel derivatives used by smudgy.diff against finite differences.
 
 Checks ``gradient`` against ``evaluate`` for every radial kernel (also
-projected), and the separable antiderivative ``F_1d`` against ``evaluate_1d``
+projected), ``curvature`` against ``gradient``, and the separable antiderivative ``F_1d`` against ``evaluate_1d``
 (the derivative of a separable cell integral is a difference of kernel values).
 """
 
@@ -78,6 +78,38 @@ def test_radial_gradient(name, dim):
     np.testing.assert_allclose(got, ref, atol=2e-3 * max(np.abs(ref).max(), 1e-6))
     if name != "tophat":
         assert np.abs(got).max() > 0
+
+
+@pytest.mark.parametrize("dim", [1, 2, 3])
+@pytest.mark.parametrize("name", list(SPHERICAL))
+def test_radial_curvature(name, dim):
+    """``curvature`` returns [W'/q, W'' - W'/q]."""
+    spec = create_spherical_kernel(name)
+    step = 4e-3 * spec.support
+    q = _points(name, spec.support, step)
+
+    @qd.func
+    def slope(q, dim: qd.template()):
+        return spec.gradient(q, qd.Vector([1.0]), dim)[0]
+
+    @qd.func
+    def slope_from_curvature(q, dim: qd.template()):
+        return q * spec.curvature(q, dim)[0]
+
+    @qd.func
+    def second(q, dim: qd.template()):
+        return spec.curvature(q, dim).sum()
+
+    expected = _tabulate(slope, q, dim)
+    scale = max(np.abs(expected).max(), 1e-6)
+    got = _tabulate(slope_from_curvature, q, dim)
+    np.testing.assert_allclose(got, expected, atol=1e-5 * scale)
+    ref = _finite_difference(slope, q, dim, step)
+    # the second derivative of the splines has kinks at their nodes
+    np.testing.assert_allclose(
+        _tabulate(second, q, dim), ref, atol=6e-3 * max(np.abs(ref).max(), 1e-6)
+    )
+    assert np.all(np.isfinite(_tabulate(second, np.zeros(1), dim)))
 
 
 @pytest.mark.parametrize("dim", [1, 2, 3])

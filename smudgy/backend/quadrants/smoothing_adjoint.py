@@ -3,8 +3,9 @@
 import numpy as np
 import quadrants as qd
 
-from .._common import EPS, as_f32, as_i32, check_hmat_args, normalize_boxsize
+from .._common import EPS, as_f32, check_hmat_args, normalize_boxsize
 from . import check_index_limits
+from .device import as_input
 from .linalg import sym_eig_descending
 from .smoothing import _neighbor_offset
 
@@ -59,15 +60,14 @@ def hsml_vjp(cotangent, query_positions, positions, nn_inds, boxsize):
     """
     n, dim = query_positions.shape
     box, periodic = normalize_boxsize(boxsize, dim)
-    nn_inds = as_i32(nn_inds)
-    check_index_limits(nn_inds=nn_inds)
+    check_index_limits(nn_inds=tuple(nn_inds.shape))
     grad_queries = np.zeros((n, dim), dtype=np.float32)
     grad_positions = np.zeros(positions.shape, dtype=np.float32)
     if n:
         _hsml_adjoint(
-            as_f32(query_positions),
-            as_f32(positions),
-            nn_inds,
+            as_input(query_positions),
+            as_input(positions),
+            as_input(nn_inds, np.int32),
             box,
             periodic,
             dim,
@@ -260,9 +260,7 @@ def hmat_vjp(
         all their neighbours.
 
     """
-    query_positions, positions = as_f32(query_positions), as_f32(positions)
-    weights, nn_inds = as_f32(weights), as_i32(nn_inds)
-    check_index_limits(nn_inds=nn_inds)
+    check_index_limits(nn_inds=tuple(nn_inds.shape))
     n, dim = query_positions.shape
     min_axis = check_hmat_args(dim, ratio_max, min_axis, volume_preserving, hsml, n)
     box, periodic = normalize_boxsize(boxsize, dim)
@@ -273,10 +271,10 @@ def hmat_vjp(
     grad_hsml = np.zeros(n, dtype=np.float32)
     if n:
         _hmat_adjoint(
-            query_positions,
-            positions,
-            weights,
-            nn_inds,
+            as_input(query_positions),
+            as_input(positions),
+            as_input(weights),
+            as_input(nn_inds, np.int32),
             box,
             as_f32(hsml) if volume_preserving else np.zeros(n, dtype=np.float32),
             periodic,

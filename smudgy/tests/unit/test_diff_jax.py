@@ -120,6 +120,26 @@ def test_interpolate(structure, at_particles, freeze):
     )
 
 
+@pytest.mark.parametrize("mode", ["gradient", "divergence", "curl"])
+def test_interpolate_modes(mode):
+    x, m, _, q = _data()
+    f = np.random.default_rng(4).normal(1.0, 0.5, x.shape).astype(np.float32)
+    args = dict(structure="covariant", mode=mode)
+    value, pullback = smudgy.diff.interpolate(
+        _cloud("covariant", density=True), f, q, **args
+    )
+    _check(
+        lambda *a: sj.interpolate(*a, kernel_name=KERNEL, **args, **SMOOTHING),
+        (x, m, f, q),
+        value,
+        pullback,
+        ("positions", "weights", "fields", "query_positions"),
+    )
+    if mode != "gradient":
+        with pytest.raises(ValueError, match="needs one vector field"):
+            sj.interpolate(x, m, f[:, :2], q, kernel_name=KERNEL, **args, **SMOOTHING)
+
+
 GEOMETRIES = {
     "box": dict(gridnums=(8, 12, 6)),
     "plane": dict(gridnums=(8, 12), plane_projection=[0, 1]),

@@ -28,6 +28,7 @@ from .deposition import (
     _row_extents,
     _row_index,
 )
+from .device import as_input
 from .kernels import (
     _separable_integrate_1d,
     build_kernel_sample_grid,
@@ -258,9 +259,9 @@ def deposit_fixed_vjp(
     if n:
         _FIXED_GRID_ADJOINTS[(kernel_name, dim)](
             bool(periodic),
-            positions,
-            fields,
-            weights,
+            as_input(positions),
+            as_input(fields),
+            as_input(weights),
             as_f32(boxsizes),
             spec,
             cot_fields,
@@ -453,10 +454,10 @@ def deposit_separable_vjp(
             kspec.support,
             dim,
             bool(periodic),
-            positions,
-            fields,
-            hsml,
-            as_f32(particle_weights),
+            as_input(positions),
+            as_input(fields),
+            as_input(hsml),
+            as_input(particle_weights),
             np.array(inv, dtype=np.float32),
             max_support,
             max_stencil,
@@ -1100,10 +1101,10 @@ def deposit_radial_vjp(
             _quadrature_lines(dim, integration_method),
             bool(periodic),
             float(eta_crit),
-            positions,
-            fields,
-            *smoothing,
-            as_f32(particle_weights),
+            as_input(positions),
+            as_input(fields),
+            *(as_input(a) for a in smoothing),
+            as_input(particle_weights),
             table["coords"],
             table["integrals"],
             table["count"],
@@ -1176,10 +1177,10 @@ def project_2d_vjp(h_tensor, cot_h2d, eigvals, eigvecs, plane):
     if len(grad):
         _project_2d_adjoint(
             as_f32(plane_basis(plane)),
-            h_tensor,
+            as_input(h_tensor),
             as_f32(cot_h2d),
-            as_f32(eigvals),
-            as_f32(eigvecs),
+            as_input(eigvals),
+            as_input(eigvecs),
             grad,
         )
     return grad

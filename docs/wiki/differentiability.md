@@ -54,7 +54,7 @@ The pullback takes the derivatives of a scalar loss $L$ with respect to the resu
   - positions; weights (`covariant`)
 * - {py:func}`~smudgy.diff.compute_density`
   - positions, weights
-* - {py:func}`~smudgy.diff.interpolate` (`mode='field'`)
+* - {py:func}`~smudgy.diff.interpolate` (all modes)
   - positions, weights, fields, query positions
 * - {py:func}`~smudgy.diff.deposit`
   - positions, weights, fields
@@ -103,7 +103,7 @@ A particle that moves also changes the smoothing lengths and densities of its ne
 
 + **Neighbours are constant.** The gradient does not see that another particle can become the outermost neighbour. An isotropic smoothing length then has a kink, a smoothing tensor a small jump. In an optimisation, compute the smoothing again after every step.
 + **Small kernels.** For `isotropic` and `covariant` structures, particles whose kernel is narrower than `eta_crit` cells are deposited with a {ref}`sample table <anti-aliasing>`, which is constant in steps. Their gradients with respect to positions and smoothing are zero, and `smudgy` warns with their fraction. A coarser grid or more neighbours avoid this.
-+ **Kernels with steps.** `ngp` and the isotropic and covariant `tophat` have no useful gradient with respect to positions. Smooth kernels, such as the Wendland kernels or `tsc`, work best.
++ **Kernels with steps.** `ngp` and the isotropic and covariant `tophat` have no useful gradient with respect to positions. Smooth kernels, such as the Wendland kernels or `tsc`, work best. The interpolation modes `gradient`, `divergence` and `curl` contain the derivative of the kernel, which jumps at the edge for `tsc`: use a smoother kernel there.
 + **Edges.** With `extent`, particles outside get zero gradients.
 
 ## Speed
@@ -118,6 +118,8 @@ positions, weights = positions[order], weights[order]
 ```
 
 For sorted particles, the backward pass takes about 1 to 3 times as long as the forward pass without the neighbour search, which often takes the largest part of a step.
+
+On a GPU, the input arrays (particles, neighbours, smoothing) stay in GPU memory from the forward to the backward pass, until the pullback is deleted. Do not keep pullbacks that you no longer need.
 
 ## Several MPI ranks
 

@@ -39,6 +39,7 @@ def _run_under_mpi(out_path, structure, periodic):
         x, m, boxsize=BOX if periodic else None, verbose=False, arch="cpu"
     )
     pc.add_fields("f", f)
+    pc.add_fields("v", np.random.default_rng(6).normal(size=(N, 3)).astype(np.float32))
     rank, results = pc.rank, {}
 
     def cotangent(shape, seed=0):
@@ -80,6 +81,13 @@ def _run_under_mpi(out_path, structure, periodic):
             grads = pullback(cotangent((M, 2))[theirs])
             store(f"queries {freeze}", grads)
             store(f"queries {freeze}", {"value": value}, pc.gather_queries)
+
+        for mode in ("gradient", "divergence", "curl"):
+            value, pullback = diff.interpolate(
+                pc, "v", queries if rank == 0 else None, mode=mode, structure=structure
+            )
+            theirs = pc.query_routing.local_global_indices
+            store(mode, pullback(cotangent((M, *value.shape[1:]))[theirs]))
 
     # the whole box; a corner without particles of most ranks; planes
     full = None if periodic else [[0, b] for b in BOX]

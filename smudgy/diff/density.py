@@ -65,6 +65,7 @@ def compute_density(
         gradient = pullback(2 * (rho - target))["positions"]
 
     """
+    from ..backend.quadrants.device import current_copies
     from ..backend.quadrants.interpolation_adjoint import density_vjp
 
     _check_supported(pc)
@@ -72,7 +73,9 @@ def compute_density(
     kernel_name, structure = inputs["kernel_name"], inputs["structure"]
     chain = None if freeze_smoothing else smoothing_chain(pc, structure)
     wrt = _resolve_wrt(wrt, kernel_name, None, structure, chain=chain)
-    pc.compute_density(kernel_name, structure)
+    copies = current_copies()
+    with copies:
+        pc.compute_density(kernel_name, structure)
     # a copy: the caller may modify it, but the point cloud still needs its own
     density = getattr(pc.smoothing, f"density_{structure}").copy()
     smoothing_only = not {"positions", "weights"} & {*wrt}
@@ -80,6 +83,10 @@ def compute_density(
 
     def pullback(cotangent):
         cotangent = _on_all_ranks(pc, _cotangent, cotangent, shape, "density")
+        with copies:
+            return gradients(cotangent)
+
+    def gradients(cotangent):
         grad_queries, grad_positions, grad_weights, grad_smoothing = density_vjp(
             cotangent, smoothing_only=smoothing_only, **inputs
         )

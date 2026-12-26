@@ -29,7 +29,7 @@ def interpolate(
 ):
     """Interpolate like :meth:`smudgy.PointCloud.interpolate`, with pullback.
 
-    Needs the ``"quadrants"`` backend; only ``mode="field"``.
+    Needs the ``"quadrants"`` backend.
 
     Parameters
     ----------
@@ -42,8 +42,9 @@ def interpolate(
         the particles), ``"weights"``, ``"fields"``, ``"query_positions"``
         (if given), ``"density"`` (if frozen), and ``"smoothing_lengths"``
         (isotropic) or ``"smoothing_tensors"`` (covariant), if frozen or
-        assigned by ``set_smoothing``. Default: all that apply. ``"tophat"``
-        only allows weights, fields and density.
+        assigned by ``set_smoothing``. Default: all that apply. ``"tophat"``,
+        and ``"tsc"`` for modes other than ``"field"``, only allow weights,
+        fields and density.
     freeze_smoothing : bool, default False
         Gradients at fixed smoothing. By default, ``"positions"`` (and
         ``"weights"``, for covariant smoothing) include the effect on smoothing
@@ -56,8 +57,9 @@ def interpolate(
     Returns
     -------
     value : np.ndarray
-        Interpolated fields, shape (M, C). On several MPI ranks, those of the
-        query points on this rank, see :meth:`smudgy.PointCloud.interpolate`.
+        Exactly what :meth:`smudgy.PointCloud.interpolate` returns, for
+        ``mode="field"`` of shape (M, C). On several MPI ranks, the rows of the
+        query points on this rank.
     pullback : callable
         ``pullback(cotangent)`` takes the derivatives of a scalar loss with
         respect to `value` and returns a dict with one float32 gradient per
@@ -81,6 +83,10 @@ def interpolate(
     value jumps slightly where a query point's outermost neighbour changes,
     which the gradient does not see.
 
+    The modes ``"gradient"``, ``"divergence"`` and ``"curl"`` need the second
+    derivative of the kernel. It has kinks for ``"cubic_spline"``; the Wendland
+    kernels are smoother.
+
     Examples
     --------
     ::
@@ -93,11 +99,10 @@ def interpolate(
         gradient = pullback(2 * (value - target))["positions"]
 
     """
-    from ..backend.quadrants.interpolation_adjoint import density_vjp, field_vjp
+    from ..backend.quadrants.device import current_copies
+    from ..backend.quadrants.interpolation_adjoint import density_vjp, interpolate_vjp
 
     _check_supported(pc)
-    if mode != "field":
-        raise NotImplementedError("smudgy.diff.interpolate only supports mode='field'")
     at_particles = not pc._has_query_positions(query_positions)
     if at_particles and wrt is not None and "query_positions" in np.atleast_1d(wrt):
         raise ValueError("'query_positions' in 'wrt', but query_positions=None")
@@ -113,7 +118,9 @@ def interpolate(
     if freeze_density:
         extra.append("density")
     kernel_name = inputs["kernel_name"]
-    wrt = _resolve_wrt(wrt, kernel_name, True, structure, extra, chain)
+    wrt = _resolve_wrt(
+        wrt, kernel_name, True, structure, extra, chain, derivative=mode != "field"
+    )
     smoothing_name = _SMOOTHING[structure]
     chained = chain is not None and chain.needed(wrt)
     needs_smoothing = chained or smoothing_name in wrt
@@ -124,12 +131,15 @@ def interpolate(
         density_inputs = pc._density_inputs(kernel_name, structure)
         density_ghosts = pc.smoothing.ghosts
 
-    value = execution._dispatch("interpolate", backend=pc.backend, **inputs)
+    copies = current_copies()
+    with copies:
+        value = execution._dispatch("interpolate", backend=pc.backend, **inputs)
     shape = value.shape
     density = getattr(pc.smoothing, f"density_{structure}")
     volumes = inputs["weights"][: density.shape[0]]  # without the ghosts
     _, sizes = pc._resolve_fields(fields)
     options = dict(
+        with_queries=("positions" if at_particles else "query_positions") in wrt,
         with_positions="positions" in wrt,
         with_smoothing=needs_smoothing,
         with_linear=through_density or bool({"weights", "fields", "density"} & {*wrt}),
@@ -137,7 +147,11 @@ def interpolate(
 
     def pullback(cotangent):
         cotangent = _on_all_ranks(pc, _cotangent, cotangent, shape, "value")
-        grad_queries, *grads = field_vjp(cotangent, **inputs, **options)
+        with copies:
+            return gradients(cotangent)
+
+    def gradients(cotangent):
+        grad_queries, *grads = interpolate_vjp(cotangent, **inputs, **options)
         grad_positions, grad_volumes, grad_fields, grad_smoothing = (
             add_from_ghosts(pc.comm, ghosts, grad) for grad in grads
         )

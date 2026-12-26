@@ -15,6 +15,7 @@ import quadrants as qd
 
 from .._common import ADAPTIVE_STRUCTURES, as_f32, check_fixed_grid_kernel
 from . import check_index_limits
+from .device import as_input
 from .kernels import (
     _separable_integrate_1d,
     build_kernel_sample_grid,
@@ -1421,9 +1422,9 @@ def _prepare_fixed(
     args = (
         bool(periodic),
         bool(brick),
-        particle_positions,
-        particle_fields,
-        particle_weights,
+        as_input(particle_positions),
+        as_input(particle_fields),
+        as_input(particle_weights),
         boxsizes,
         spec,
         dropped,
@@ -1493,10 +1494,10 @@ def _prepare_separable(
         DIM,
         bool(periodic),
         bool(brick),
-        particle_positions,
-        particle_fields,
-        particle_hsml,
-        particle_weights,
+        as_input(particle_positions),
+        as_input(particle_fields),
+        as_input(particle_hsml),
+        as_input(particle_weights),
         np.array(cell_size_invs, dtype=np.float32),
         max_support,
         max_stencil,
@@ -1625,10 +1626,10 @@ def _prepare_radial(
         bool(brick),
         float(eta_crit),
         sample_buffer,
-        particle_positions,
-        particle_fields,
-        *smoothing_args,
-        particle_weights,
+        as_input(particle_positions),
+        as_input(particle_fields),
+        *(as_input(a) for a in smoothing_args),
+        as_input(particle_weights),
         grid["coords"],
         grid["integrals"],
         grid["count"],

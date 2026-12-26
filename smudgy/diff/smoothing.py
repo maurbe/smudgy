@@ -59,23 +59,27 @@ def compute_smoothing(
         gradient = pullback(2 * (h - h.mean()) / h.size)["positions"]
 
     """
+    from ..backend.quadrants.device import current_copies
+
     _check_supported(pc)
     structure = pc._resolve_structure(structure)
-    pc.compute_smoothing(
-        num_neighbors=num_neighbors,
-        structure=structure,
-        ratio_max=ratio_max,
-        min_axis=min_axis,
-        volume_preserving=volume_preserving,
-    )
+    copies = current_copies()
+    with copies:
+        pc.compute_smoothing(
+            num_neighbors=num_neighbors,
+            structure=structure,
+            ratio_max=ratio_max,
+            min_axis=min_axis,
+            volume_preserving=volume_preserving,
+        )
     # a copy: the caller may modify it, but the point cloud still needs its own
     smoothing = getattr(pc.smoothing, _SMOOTHING[structure]).copy()
     chain = smoothing_chain(pc, structure)
     shape = smoothing.shape
 
     def pullback(cotangent):
-        return chain.pullback(
-            _on_all_ranks(pc, _cotangent, cotangent, shape, "smoothing")
-        )
+        cotangent = _on_all_ranks(pc, _cotangent, cotangent, shape, "smoothing")
+        with copies:
+            return chain.pullback(cotangent)
 
     return smoothing, pullback

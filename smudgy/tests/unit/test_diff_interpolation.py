@@ -9,7 +9,7 @@ import smudgy
 import smudgy.diff
 from smudgy import execution, get_kernel
 from smudgy.backend.kernel_table import SPHERICAL
-from smudgy.backend.quadrants.interpolation_adjoint import field_vjp
+from smudgy.backend.quadrants.interpolation_adjoint import interpolate_vjp
 from smudgy.diff.testing import directional_derivative
 
 BOX = np.array([1.0, 1.5, 0.8])
@@ -56,7 +56,7 @@ def test_matches_float64_reference(name, structure, dim, periodic):
     inputs, _ = pc._interpolation_inputs(f, queries, "field", structure)
     nn, box = inputs["nn_inds"], BOX[:dim] if periodic else None
     cot = rng.normal(size=(30, 2)).astype(np.float32)
-    got_q, got_x, got_v, got_f, got_h = field_vjp(cot, **inputs)
+    got_q, got_x, got_v, got_f, got_h = interpolate_vjp(cot, **inputs)
     forward = execution._dispatch("interpolate", backend="quadrants", **inputs)
 
     keys = ("query_positions", "positions", "weights", "fields", "h")
@@ -228,8 +228,8 @@ def test_fields_structure_and_errors():
     assert pullback(np.ones(value.shape))["fields"].shape == (300,)
     with pytest.raises(ValueError, match="must have shape"):
         pullback(np.ones(300))
-    with pytest.raises(NotImplementedError, match="mode='field'"):
-        smudgy.diff.interpolate(pc, f, mode="gradient", structure="isotropic", **FROZEN)
+    with pytest.raises(ValueError, match="Unsupported interpolation mode"):
+        smudgy.diff.interpolate(pc, f, mode="laplacian", structure="isotropic", **FROZEN)
     with pytest.raises(ValueError, match="query_positions=None"):
         smudgy.diff.interpolate(pc, f, structure="isotropic", **FROZEN, wrt="query_positions")
     with pytest.raises(ValueError, match="unknown 'wrt'"):

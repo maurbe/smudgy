@@ -2,7 +2,7 @@
 
 Delete when §D is merged. Branch `dev_diff`, created from `dev-mpi-decomp` @ 9a93354. Written 2026-12-25.
 Replaces the approach in TODO §D where the two differ (see "Changes to TODO §D").
-Status: decisions taken (section 6); phases 0-3, step 14 and phase 5 done (2026-12-26); steps 9 and 13 are optional; phase 6: JAX and PyTorch done; next: tutorial, docs, merge.
+Status: decisions taken (section 6); phases 0-3, step 14 and phase 5 done (2026-12-26); steps 9 and 13 are optional; phase 6: JAX and PyTorch done; tutorial and docs done; next: merge.
 
 ## 1. Summary
 
@@ -203,7 +203,8 @@ One commit per step. Each step: full test suite, golden snapshot unchanged, fini
 17. **Done** (`smudgy.diff.torch`, extra `smudgy[torch]`). Same functions as in JAX (class `Operations` in `_functional.py`); the autograd
     graph keeps the pullback. No `torch.func`, no second derivatives, single rank. pip torch and conda numpy cannot be imported together
     on macOS (two OpenMP libraries, "OMP: Error #15"): install both from the same source.
-18. Tutorial (recover positions from a map), docs, merge into `dev`.
+18. **Tutorial and docs done** (`tutorials/tutorial_gradients.ipynb`, `wiki/differentiability.md`, `api/diff.rst`). Left: merge into `dev`,
+    delete this file.
 
 ## 8. Tests
 

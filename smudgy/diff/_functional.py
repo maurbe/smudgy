@@ -14,6 +14,8 @@ from functools import partial
 import numpy as np
 
 from ..backend._common import ADAPTIVE_STRUCTURES as STRUCTURES
+from ..backend._common import check_interpolation_mode
+from ..backend.quadrants.device import DeviceCopies
 from ..pointcloud import PointCloud
 from . import compute_density, compute_smoothing, deposit, interpolate
 
@@ -90,7 +92,10 @@ def freeze(value):
 
 
 def _cloud(positions, weights, boxsize, smoothing_options):
-    """Return the point cloud, with smoothing if `smoothing_options` are given."""
+    """Return the point cloud, with smoothing if `smoothing_options` are given.
+
+    Also returns the :class:`.DeviceCopies` shared by all operations on it.
+    """
 
     def compute(arrays):
         pc = PointCloud(**arrays, boxsize=boxsize, verbose=False)
@@ -99,9 +104,11 @@ def _cloud(positions, weights, boxsize, smoothing_options):
                 "the wrappers for autodiff frameworks run on a single MPI rank; "
                 "use the functions of smudgy.diff on several"
             )
+        copies = DeviceCopies()
         if smoothing_options:
-            pc.compute_smoothing(**smoothing_options)
-        return pc
+            with copies:
+                pc.compute_smoothing(**smoothing_options)
+        return pc, copies
 
     arrays = {"positions": positions, "weights": weights}
     return _clouds.get(arrays, freeze([boxsize, smoothing_options]), compute)
@@ -112,16 +119,21 @@ def _run(operation, options, wrt, arrays):
     options = dict(options)
     boxsize = options.pop("boxsize")
     smoothing_options = {k: options.pop(k) for k in _SMOOTHING_OPTIONS if k in options}
-    structure = smoothing_options.get("structure")
-    smoothing = arrays.get("smoothing")
     has_neighbors = smoothing_options.get("num_neighbors") is not None
-    pc = _cloud(
+    pc, copies = _cloud(
         arrays["positions"],
         arrays["weights"],
         boxsize,
         smoothing_options if has_neighbors else {},
     )
+    with copies:  # the functions of smudgy.diff keep using them
+        return _run_on(pc, operation, options, smoothing_options, wrt, arrays)
 
+
+def _run_on(pc, operation, options, smoothing_options, wrt, arrays):
+    """:func:`_run` for a given point cloud, without the options used for it."""
+    structure = smoothing_options.get("structure")
+    smoothing = arrays.get("smoothing")
     if operation == "compute_smoothing":
         name = "smoothing_tensors" if structure == "covariant" else "smoothing_lengths"
         if not wrt:
@@ -155,7 +167,7 @@ def _run(operation, options, wrt, arrays):
         pc.compute_density(kernel_name, structure)
     args = (arrays["fields"], arrays["query_positions"])
     if not wrt:
-        return pc.interpolate(*args, structure=structure), None
+        return pc.interpolate(*args, options["mode"], structure), None
     return interpolate(pc, *args, structure=structure, wrt=wrt, **options)
 
 
@@ -215,6 +227,21 @@ def pull_back(operation, options, wrt, arrays, cotangent):
     with _lock:
         grads = _differentiate(operation, options, wrt, arrays)[1](cotangent)
         return tuple(grads[name] for name in wrt)
+
+
+def _interpolated_shape(mode, n, components, dim):
+    """Shape of the result of `interpolate` at `n` points."""
+    check_interpolation_mode(mode, dim)
+    if mode == "field":
+        return n, components
+    if mode == "gradient":
+        return n, components, dim
+    if components != dim:
+        raise ValueError(
+            f"mode={mode!r} needs one vector field of shape (N, {dim}), got "
+            f"{components} component(s)"
+        )
+    return (n, 1, 3) if mode == "curl" and dim == 3 else (n, 1)
 
 
 def _components(fields):
@@ -365,6 +392,7 @@ class Operations:
         ratio_max=100.0,
         min_axis=None,
         volume_preserving=False,
+        mode="field",
         freeze_smoothing=False,
         freeze_density=False,
     ):
@@ -375,18 +403,23 @@ class Operations:
         positions, weights, boxsize, num_neighbors, structure, ratio_max, min_axis, volume_preserving
             See :func:`compute_smoothing`.
         fields : array_like
-            Shape (N,) or (N, C).
+            Shape (N,) or (N, C); one vector field, (N, D), for ``"divergence"``
+            and ``"curl"``.
         query_positions : array_like, optional
             Shape (M, D). Default: the particles.
         kernel_name : str
             Kernel of the densities and the interpolation.
+        mode : {"field", "gradient", "divergence", "curl"}
+            See :meth:`smudgy.PointCloud.interpolate`.
         freeze_smoothing, freeze_density : bool, default False
             Gradients at fixed smoothing or densities.
 
         Returns
         -------
         array
-            Shape (M, C). See :func:`smudgy.diff.interpolate` for the gradients.
+            Shape (M, C) for ``"field"``, (M, C, D) for ``"gradient"``, (M, 1) for
+            ``"divergence"`` and the 2D ``"curl"``, (M, 1, 3) for the 3D one. See
+            :func:`smudgy.diff.interpolate` for the gradients.
         """
         if fields is None:
             raise ValueError("interpolate needs fields")
@@ -408,12 +441,12 @@ class Operations:
             min_axis=min_axis,
             volume_preserving=volume_preserving,
             kernel_name=kernel_name,
+            mode=mode,
             freeze_smoothing=freeze_smoothing,
             freeze_density=freeze_density,
         )
-        return self._apply(
-            "interpolate", arrays, options, (n, _components(arrays["fields"]))
-        )
+        shape = _interpolated_shape(mode, n, _components(arrays["fields"]), dim)
+        return self._apply("interpolate", arrays, options, shape)
 
     def deposit(
         self,

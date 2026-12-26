@@ -164,6 +164,7 @@ def deposit(
 
     """
     from ..backend.quadrants import deposition_adjoint as adjoint
+    from ..backend.quadrants.device import current_copies
 
     _check_supported(pc)
     prepared = pc._prepare_deposit(
@@ -187,7 +188,9 @@ def deposit(
     chained = chain is not None and chain.needed(wrt)
     needs_smoothing = chained or _SMOOTHING[structure] in wrt
 
-    grids = pc._deposit_grids(prepared, gather_to_root, root)
+    copies = current_copies()
+    with copies:
+        grids = pc._deposit_grids(prepared, gather_to_root, root)
     fields_grid, weights_grid = grids
     value = pc._finish_deposit(grids, prepared, return_weights)
 
@@ -262,7 +265,10 @@ def deposit(
             cot_weights = execution._bcast_array(
                 pc.comm, cot_weights, grid_shape, np.float32, root
             )
+        with copies:
+            return gradients(cot_fields, cot_weights)
 
+    def gradients(cot_fields, cot_weights):
         rest = (boxsizes, cot_fields, cot_weights)
         if not adaptive:
             grad_positions, grad_fields, grad_weights = adjoint.deposit_fixed_vjp(

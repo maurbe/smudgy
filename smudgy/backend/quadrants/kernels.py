@@ -9,8 +9,10 @@ Each kernel ``<name>`` is a set of Quadrants functions of q = r / h (constants i
 
 - spherical: ``<name>_evaluate(q, dim)`` (shape W(q), unnormalised),
   ``<name>_F(q, dim)`` (radial antiderivative of W(q) q^(dim-1)),
-  ``<name>_evaluate_integral(q1, q2, dim)`` and
-  ``<name>_gradient(q, grad_q, dim)`` (dW/dq * grad_q);
+  ``<name>_evaluate_integral(q1, q2, dim)``,
+  ``<name>_gradient(q, grad_q, dim)`` (dW/dq * grad_q) and
+  ``<name>_curvature(q, dim)`` (the vector [W'/q, W'' - W'/q], in closed form:
+  the two terms of the second derivatives in space, finite at q = 0);
 - separable: ``<name>_sep_evaluate_1d(q, dim)`` and its antiderivative
   ``<name>_sep_F_1d(q, dim)``.
 """
@@ -272,6 +274,11 @@ def tophat_gradient(q: qd.f32, grad_q, dim: qd.template()):
     return 0.0 * grad_q
 
 
+@qd.func
+def tophat_curvature(q: qd.f32, dim: qd.template()):
+    return qd.Vector([0.0, 0.0])
+
+
 # --- TSC ---------------------------------------------------------------
 TSC_SUPPORT = SPHERICAL["tsc"].support
 
@@ -322,6 +329,14 @@ def tsc_gradient(q: qd.f32, grad_q, dim: qd.template()):
     return dWdq * grad_q
 
 
+@qd.func
+def tsc_curvature(q: qd.f32, dim: qd.template()):
+    p = 0.0  # infinite at q = 0, where the kernel has a cusp
+    if 0.0 < q <= TSC_SUPPORT:
+        p = -1.0 / (TSC_SUPPORT * q)
+    return qd.Vector([p, -p])
+
+
 # --- Gaussian ------------------------------------------------------------
 GAUSSIAN_SUPPORT = SPHERICAL["gaussian"].support
 
@@ -364,6 +379,15 @@ def gaussian_gradient(q: qd.f32, grad_q, dim: qd.template()):
     if q <= GAUSSIAN_SUPPORT:
         dWdq = -2.0 * q * qd.exp(-(q * q))
     return dWdq * grad_q
+
+
+@qd.func
+def gaussian_curvature(q: qd.f32, dim: qd.template()):
+    p, d = 0.0, 0.0
+    if q <= GAUSSIAN_SUPPORT:
+        w = qd.exp(-q * q)
+        p, d = -2.0 * w, 4.0 * q * q * w
+    return qd.Vector([p, d])
 
 
 # --- Lucy --------------------------------------------------------------
@@ -411,6 +435,15 @@ def lucy_gradient(q: qd.f32, grad_q, dim: qd.template()):
     if q <= LUCY_SUPPORT:
         dWdq = -12.0 * q * (1.0 - q) ** 2
     return dWdq * grad_q
+
+
+@qd.func
+def lucy_curvature(q: qd.f32, dim: qd.template()):
+    p, d = 0.0, 0.0
+    if q <= LUCY_SUPPORT:
+        z = 1.0 - q
+        p, d = -12.0 * z * z, 24.0 * q * z
+    return qd.Vector([p, d])
 
 
 # --- CubicSpline -----------------------------------------------------------
@@ -488,6 +521,18 @@ def cubic_spline_gradient(q: qd.f32, grad_q, dim: qd.template()):
     elif q <= CUBIC_SPLINE_SUPPORT:
         dWdq = -6.0 * (1.0 - q) ** 2
     return dWdq * grad_q
+
+
+@qd.func
+def cubic_spline_curvature(q: qd.f32, dim: qd.template()):
+    p, d = 0.0, 0.0
+    if q <= CUBIC_SPLINE_NODE_1:
+        p, d = -12.0 + 18.0 * q, 18.0 * q
+    elif q <= CUBIC_SPLINE_SUPPORT:
+        z = 1.0 - q
+        p = -6.0 * z * z / q
+        d = 12.0 * z - p
+    return qd.Vector([p, d])
 
 
 # --- QuinticSpline ---------------------------------------------------------
@@ -635,6 +680,21 @@ def quintic_spline_gradient(q: qd.f32, grad_q, dim: qd.template()):
     return dWdq * grad_q
 
 
+@qd.func
+def quintic_spline_curvature(q: qd.f32, dim: qd.template()):
+    p, d = 0.0, 0.0
+    if q <= QUINTIC_SPLINE_NODE_1:
+        p = -120.0 + 120.0 * q**2 - 50.0 * q**3
+        d = 240.0 * q**2 - 150.0 * q**3
+    elif q <= QUINTIC_SPLINE_NODE_2:
+        p = (-5.0 * (3.0 - q) ** 4 + 30.0 * (2.0 - q) ** 4) / q
+        d = 20.0 * (3.0 - q) ** 3 - 120.0 * (2.0 - q) ** 3 - p
+    elif q <= QUINTIC_SPLINE_SUPPORT:
+        p = -5.0 * (3.0 - q) ** 4 / q
+        d = 20.0 * (3.0 - q) ** 3 - p
+    return qd.Vector([p, d])
+
+
 # --- WendlandC2 ------------------------------------------------------------
 WENDLAND_C2_SUPPORT = SPHERICAL["wendland_c2"].support
 
@@ -693,6 +753,18 @@ def wendland_c2_gradient(q: qd.f32, grad_q, dim: qd.template()):
         else:
             dWdq = -2.0 * z**3 * (2.0 * q + 1.0) + 2.0 * z**4
     return dWdq * grad_q
+
+
+@qd.func
+def wendland_c2_curvature(q: qd.f32, dim: qd.template()):
+    p, d = 0.0, 0.0
+    if q <= WENDLAND_C2_SUPPORT:
+        z = 1.0 - 0.5 * q
+        if qd.static(dim == 1):
+            p, d = -3.0 * z**2, 3.0 * q * z
+        else:
+            p, d = -5.0 * z**3, 7.5 * q * z**2
+    return qd.Vector([p, d])
 
 
 # --- WendlandC4 ------------------------------------------------------------
@@ -776,6 +848,18 @@ def wendland_c4_gradient(q: qd.f32, grad_q, dim: qd.template()):
             dg = (35.0 / 6.0) * q + 3.0
         dWdq = df * g + f * dg
     return dWdq * grad_q
+
+
+@qd.func
+def wendland_c4_curvature(q: qd.f32, dim: qd.template()):
+    p, d = 0.0, 0.0
+    if q <= WENDLAND_C4_SUPPORT:
+        z = 1.0 - 0.5 * q
+        if qd.static(dim == 1):
+            p, d = -3.5 * z**4 * (2.0 * q + 1.0), 17.5 * q**2 * z**3
+        else:
+            p, d = -(14.0 / 3.0) * z**5 * (2.5 * q + 1.0), 35.0 * q**2 * z**4
+    return qd.Vector([p, d])
 
 
 # --- WendlandC6 ------------------------------------------------------------
@@ -871,6 +955,20 @@ def wendland_c6_gradient(q: qd.f32, grad_q, dim: qd.template()):
     return dWdq * grad_q
 
 
+@qd.func
+def wendland_c6_curvature(q: qd.f32, dim: qd.template()):
+    p, d = 0.0, 0.0
+    if q <= WENDLAND_C6_SUPPORT:
+        z = 1.0 - 0.5 * q
+        if qd.static(dim == 1):
+            p = -(z**6) * (13.125 * q**2 + 13.5 * q + 4.5)
+            d = 10.5 * q**2 * z**5 * (5.0 * q + 2.0)
+        else:
+            p = -(z**7) * (22.0 * q**2 + 19.25 * q + 5.5)
+            d = 33.0 * q**2 * z**6 * (3.0 * q + 1.0)
+    return qd.Vector([p, d])
+
+
 # =============================================================================
 # Registries
 # =============================================================================
@@ -915,6 +1013,8 @@ class SphericalKernelSpec:
         A function that evaluates the gradient of the kernel at a given distance.
     support : float
         The support radius of the kernel.
+    curvature : Callable, optional
+        A function that evaluates [W'/q, W'' - W'/q]; None for projected kernels.
 
     """
 
@@ -924,6 +1024,7 @@ class SphericalKernelSpec:
     evaluate_integral: Callable  # qd.func(q1, q2, dim) -> f32
     gradient: Callable  # qd.func(q, grad_q, dim) -> qd.Vector(dim)  [dW/dq * grad_q]
     support: float
+    curvature: Callable | None = None  # qd.func(q, dim) -> qd.Vector(2)
 
 
 SEPARABLE_KERNELS = {
@@ -954,6 +1055,7 @@ SPHERICAL_KERNELS = {
         sigma=tophat_sigma,
         evaluate_integral=tophat_evaluate_integral,
         gradient=tophat_gradient,
+        curvature=tophat_curvature,
         support=TOPHAT_SUPPORT,
     ),
     "tsc": SphericalKernelSpec(
@@ -962,6 +1064,7 @@ SPHERICAL_KERNELS = {
         sigma=tsc_sigma,
         evaluate_integral=tsc_evaluate_integral,
         gradient=tsc_gradient,
+        curvature=tsc_curvature,
         support=TSC_SUPPORT,
     ),
     "lucy": SphericalKernelSpec(
@@ -970,6 +1073,7 @@ SPHERICAL_KERNELS = {
         sigma=lucy_sigma,
         evaluate_integral=lucy_evaluate_integral,
         gradient=lucy_gradient,
+        curvature=lucy_curvature,
         support=LUCY_SUPPORT,
     ),
     "gaussian": SphericalKernelSpec(
@@ -978,6 +1082,7 @@ SPHERICAL_KERNELS = {
         sigma=gaussian_sigma,
         evaluate_integral=gaussian_evaluate_integral,
         gradient=gaussian_gradient,
+        curvature=gaussian_curvature,
         support=GAUSSIAN_SUPPORT,
     ),
     "cubic_spline": SphericalKernelSpec(
@@ -986,6 +1091,7 @@ SPHERICAL_KERNELS = {
         sigma=cubic_spline_sigma,
         evaluate_integral=cubic_spline_evaluate_integral,
         gradient=cubic_spline_gradient,
+        curvature=cubic_spline_curvature,
         support=CUBIC_SPLINE_SUPPORT,
     ),
     "quintic_spline": SphericalKernelSpec(
@@ -994,6 +1100,7 @@ SPHERICAL_KERNELS = {
         sigma=quintic_spline_sigma,
         evaluate_integral=quintic_spline_evaluate_integral,
         gradient=quintic_spline_gradient,
+        curvature=quintic_spline_curvature,
         support=QUINTIC_SPLINE_SUPPORT,
     ),
     "wendland_c2": SphericalKernelSpec(
@@ -1002,6 +1109,7 @@ SPHERICAL_KERNELS = {
         sigma=wendland_c2_sigma,
         evaluate_integral=wendland_c2_evaluate_integral,
         gradient=wendland_c2_gradient,
+        curvature=wendland_c2_curvature,
         support=WENDLAND_C2_SUPPORT,
     ),
     "wendland_c4": SphericalKernelSpec(
@@ -1010,6 +1118,7 @@ SPHERICAL_KERNELS = {
         sigma=wendland_c4_sigma,
         evaluate_integral=wendland_c4_evaluate_integral,
         gradient=wendland_c4_gradient,
+        curvature=wendland_c4_curvature,
         support=WENDLAND_C4_SUPPORT,
     ),
     "wendland_c6": SphericalKernelSpec(
@@ -1018,6 +1127,7 @@ SPHERICAL_KERNELS = {
         sigma=wendland_c6_sigma,
         evaluate_integral=wendland_c6_evaluate_integral,
         gradient=wendland_c6_gradient,
+        curvature=wendland_c6_curvature,
         support=WENDLAND_C6_SUPPORT,
     ),
 }
