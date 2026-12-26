@@ -23,6 +23,7 @@ from math import pi
 import numpy as np
 import quadrants as qd
 
+from .._common import EDGE_EPS
 from ..kernel_table import SEPARABLE, SPHERICAL
 from ..projected_kernels import N_TABLE, projected_table
 
@@ -50,17 +51,19 @@ def _make_sigma(values):
 # Used for density computation and interpolation workflow (deposit does it internally)
 # =============================================================================
 @qd.func
-def prepare_isotropic_inputs(
-    r_vec, h: qd.f32, dim: qd.template(), sigma_val: qd.f32, eps: qd.f32
-):
-    """Kernel coordinate q = |r| / h, its gradient and the prefactor sigma / h^dim."""
+def prepare_isotropic_inputs(r_vec, h: qd.f32, dim: qd.template(), sigma_val: qd.f32):
+    """Kernel coordinate q = |r| / h, its gradient and the prefactor sigma / h^dim.
+
+    The margin EDGE_EPS is relative to h: the result does not depend on the units.
+    """
     r_mag = r_vec.norm()
-    q = r_mag / (h + eps)
+    h_eps = h * (1.0 + EDGE_EPS)
+    q = r_mag / h_eps
     scale = sigma_val / (h**dim)
 
     grad_q = qd.Vector.zero(qd.f32, dim)
     if r_mag > 0.0:
-        grad_q = r_vec / ((r_mag + eps) * (h + eps))
+        grad_q = r_vec / r_mag / h_eps
 
     return q, grad_q, scale
 

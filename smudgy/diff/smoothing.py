@@ -30,7 +30,7 @@ def compute_smoothing(
     -------
     smoothing : np.ndarray
         Smoothing lengths, shape (N,), or the tensors H of ``"covariant"``,
-        shape (N, D, D).
+        shape (N, D, D). A copy of the stored ones.
     pullback : callable
         ``pullback(cotangent)`` takes the derivatives of a scalar loss with
         respect to `smoothing` and returns a dict of float32 gradients:
@@ -68,7 +68,8 @@ def compute_smoothing(
         min_axis=min_axis,
         volume_preserving=volume_preserving,
     )
-    smoothing = getattr(pc.smoothing, _SMOOTHING[structure])
+    # a copy: the caller may modify it, but the point cloud still needs its own
+    smoothing = getattr(pc.smoothing, _SMOOTHING[structure]).copy()
     chain = smoothing_chain(pc, structure)
     shape = smoothing.shape
 

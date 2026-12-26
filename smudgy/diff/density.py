@@ -39,7 +39,7 @@ def compute_density(
     Returns
     -------
     density : np.ndarray
-        Density of every particle, shape (N,).
+        Density of every particle, shape (N,), a copy of the stored one.
     pullback : callable
         ``pullback(cotangent)`` takes the derivatives of a scalar loss with
         respect to `density` and returns a dict with one float32 gradient per
@@ -73,7 +73,8 @@ def compute_density(
     chain = None if freeze_smoothing else smoothing_chain(pc, structure)
     wrt = _resolve_wrt(wrt, kernel_name, None, structure, chain=chain)
     pc.compute_density(kernel_name, structure)
-    density = getattr(pc.smoothing, f"density_{structure}")
+    # a copy: the caller may modify it, but the point cloud still needs its own
+    density = getattr(pc.smoothing, f"density_{structure}").copy()
     smoothing_only = not {"positions", "weights"} & {*wrt}
     shape, ghosts = density.shape, pc.smoothing.ghosts
 

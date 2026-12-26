@@ -75,7 +75,7 @@ def _kernel_inputs(
             r_vec, H_inv, inv_det[i], dim, sigma_val, eps
         )
     else:
-        q, grad_q, scale = prepare_isotropic_inputs(r_vec, h[i], dim, sigma_val, eps)
+        q, grad_q, scale = prepare_isotropic_inputs(r_vec, h[i], dim, sigma_val)
     return q, grad_q, scale
 
 

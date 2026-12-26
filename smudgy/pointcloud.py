@@ -27,6 +27,7 @@ from .backend._common import (  # noqa: F401  (INTERPOLATION_MODES re-exported)
     INTERPOLATION_MODES,
     check_interpolation_mode,
     check_particle_structure,
+    divide_or_zero,
 )
 from .backend.numpy.tensor_utils import _fix_eigvec_sign
 from .backend.quadrants import init as quadrants_init
@@ -1159,6 +1160,40 @@ class PointCloud:
             structure=st,
         )
 
+    def _check_smoothing_volume(self, structure: Structure) -> None:
+        """Raise on every rank if a particle's smoothing has no volume.
+
+        Its density would be infinite: all its neighbors share its position.
+        """
+        covariant = structure == "covariant"
+        size = (
+            self.smoothing.smoothing_tensors_eigvals.min(axis=1)
+            if covariant
+            else self.smoothing.smoothing_lengths
+        )
+        bad = np.flatnonzero(~(size > 0))  # also catches NaN
+        message = None
+        if bad.size:
+            k = self.smoothing.nn_inds.shape[1]
+            examples = "; ".join(
+                np.array2string(x, separator=", ") for x in self.positions[bad[:3]]
+            )
+            message = (
+                f"Cannot compute the density: the smoothing "
+                f"{'tensor' if covariant else 'length'} of {bad.size} of "
+                f"{size.size} particles is zero, so their density would be "
+                f"infinite. This happens if all num_neighbors={k} nearest "
+                "neighbors (which include the particle itself) lie at the same "
+                "position"
+                + (" or have zero weight" if covariant else "")
+                + f". Affected positions: {examples}"
+                + ("; ..." if bad.size > 3 else "")
+                + ". Merge or remove the coincident particles, or use a "
+                "'num_neighbors' larger than the number of particles sharing a "
+                "position."
+            )
+        self._raise_together(message)
+
     def compute_density(
         self,
         kernel_name: str | None = None,
@@ -1179,7 +1214,8 @@ class PointCloud:
         ``smoothing.density_covariant`` and are rank-local (use
         :meth:`get`, e.g. ``pc.get("density_isotropic")``, to collect them).
         Requires :meth:`compute_smoothing` at the particle positions with
-        the same structure.
+        the same structure. Raises a ValueError if `num_neighbors` or more
+        particles share a position: their smoothing length is zero.
 
         Only the `num_neighbors` nearest neighbors are summed, so kernels
         whose compact support exceeds 1 (in units of h) are scaled such that
@@ -1194,6 +1230,7 @@ class PointCloud:
         """
         inputs = self._density_inputs(kernel_name, structure)
         kn, st = inputs["kernel_name"], inputs["structure"]
+        self._check_smoothing_volume(st)
         if self.verbose and self.rank == 0:
             print(f"[smudgy] Computing density using {st} '{kn}' kernel")
         density = execution._dispatch("compute_density", backend=self.backend, **inputs)
@@ -1561,7 +1598,7 @@ class PointCloud:
         ghost_density = push_to_ghosts(self.comm, ghost_info, density)
         combined_density = self._combined_local_and_ghost(density, ghost_density)
         # per-particle m_j / rho_j; the backends gather it through nn_inds
-        weights_over_density = combined_weights / (combined_density + 1e-8)
+        weights_over_density = divide_or_zero(combined_weights, combined_density)
         ghost_h = push_to_ghosts(self.comm, ghost_info, h_local)
         combined_h = self._combined_local_and_ghost(h_local, ghost_h)
         if not cacheable:
@@ -1986,7 +2023,7 @@ class PointCloud:
         if fields_grid is not None:
             for i, avg in enumerate(prepared.averaged):
                 if avg:
-                    fields_grid[i] /= weights_grid + 1e-10
+                    fields_grid[i] = divide_or_zero(fields_grid[i], weights_grid)
 
         return (fields_grid, weights_grid) if return_weights else fields_grid
 

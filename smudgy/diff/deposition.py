@@ -5,7 +5,7 @@ import warnings
 import numpy as np
 
 from .. import execution
-from ..backend._common import plane_basis
+from ..backend._common import divide_or_zero, plane_basis
 from ._chain import smoothing_chain
 from ._common import (
     _SMOOTHING,
@@ -16,20 +16,16 @@ from ._common import (
     _split_fields,
 )
 
-_AVERAGE_EPS = 1e-10  # as in PointCloud.deposit
-
 
 def _average_vjp(cot_fields, cot_weights, averaged, mean, weights_grid):
     """Cotangents of the summed grids, from those of the averaged ones.
 
-    Adjoint of ``mean = summed / (weights_grid + eps)`` for the components
+    Adjoint of ``mean = summed / weights_grid`` for the components
     `averaged`; `mean` holds only those. Cells without weight get zero:
     the average is undefined there.
     """
-    inv = np.zeros_like(weights_grid)
-    np.divide(1.0, weights_grid + _AVERAGE_EPS, out=inv, where=weights_grid != 0)
     cot_fields = cot_fields.copy()
-    cot_fields[averaged] *= inv
+    cot_fields[averaged] = divide_or_zero(cot_fields[averaged], weights_grid)
     cot_weights = cot_weights - np.sum(cot_fields[averaged] * mean, axis=0)
     return cot_fields, cot_weights
 

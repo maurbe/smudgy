@@ -3,6 +3,7 @@
 import numpy as np
 
 from .. import execution
+from ..backend._common import divide_or_zero
 from ..ghosts import add_from_ghosts
 from ._chain import smoothing_chain
 from ._common import (
@@ -13,8 +14,6 @@ from ._common import (
     _resolve_wrt,
     _split_fields,
 )
-
-_DENSITY_EPS = 1e-8  # as in PointCloud._combined_volumes_and_h
 
 
 def interpolate(
@@ -142,8 +141,8 @@ def interpolate(
         grad_positions, grad_volumes, grad_fields, grad_smoothing = (
             add_from_ghosts(pc.comm, ghosts, grad) for grad in grads
         )
-        # volumes = weights / (density + eps)
-        grad_weights = grad_volumes / (density + _DENSITY_EPS)
+        # volumes = weights / density
+        grad_weights = divide_or_zero(grad_volumes, density)
         grads = {
             "positions": grad_positions + grad_queries
             if at_particles
