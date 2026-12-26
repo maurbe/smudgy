@@ -456,3 +456,96 @@
         display: none;
     }
 }
+
+/* fit demo (see smudgy-fit-demo.js); reuses the smd-* controls and panels */
+.smudgy-fit-demo {
+    margin: 1.5rem 0;
+    border: 1px solid var(--smudgy-border);
+    border-radius: 12px;
+    overflow: hidden;
+    background: var(--smudgy-bg);
+    font-size: 0.875rem;
+}
+.smudgy-fit-demo button,
+.smudgy-fit-demo input {
+    font: inherit;
+    color: inherit;
+}
+.smudgy-fit-demo .smd-hl {
+    display: block;
+    background: transparent;
+}
+.smudgy-fit-demo .smd-hl pre {
+    margin: 0;
+    padding: 0.5rem 0.9rem 0.8rem;
+    font-size: 0.78rem;
+    line-height: 1.6;
+    overflow-x: auto;
+    background: transparent;
+}
+.smf-primary {
+    border-color: var(--smudgy-accent);
+    background: var(--smudgy-accent);
+    color: var(--smudgy-bg) !important;
+}
+.smf-maps,
+.smf-lower {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+    padding: 1rem;
+}
+.smf-lower {
+    padding-top: 0;
+}
+.smf-title {
+    margin-bottom: 0.4rem;
+    font-weight: 600;
+}
+.smf-stage {
+    position: relative;
+    aspect-ratio: 1;
+    border-radius: 6px;
+    overflow: hidden;
+    background: #440154;
+}
+.smf-dot {
+    fill: #ff4b4b;
+}
+.smf-arrow {
+    fill: #fff;
+    stroke: #fff;
+    stroke-width: 1.6;
+}
+.smf-side {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    min-width: 0;
+}
+.smf-loss text {
+    font-family: var(--smudgy-font-mono);
+    font-size: 11px;
+    fill: var(--smudgy-fg-muted);
+}
+.smf-axis {
+    stroke: var(--smudgy-border);
+}
+.smf-curve {
+    fill: none;
+    stroke: var(--smudgy-accent);
+    stroke-width: 2;
+}
+.smf-now {
+    fill: var(--smudgy-accent);
+    stroke: var(--smudgy-bg);
+    stroke-width: 2;
+}
+.smf-bottom {
+    padding: 0 1rem 1rem;
+}
+@media (max-width: 40em) {
+    .smf-lower {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}

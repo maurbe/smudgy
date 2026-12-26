@@ -89,6 +89,7 @@ html_js_files = [
     "custom.js",
     "smudgy-demo.js",  # live demo on Quick start
     "smudgy-smoothing-demo.js",  # normalised-distance demo in the smoothing tutorial
+    "smudgy-fit-demo.js",  # gradient descent demo on the differentiability page
     "smudgy-params-ui.js",  # parameter cards in code blocks
 ]
 

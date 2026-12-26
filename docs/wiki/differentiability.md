@@ -23,6 +23,17 @@ There are three ways to use it:
 
 All of them need the `quadrants` backend, on the CPU or a GPU.
 
+## Try it: fit a map
+
+Given a map, which particles produce it? Each step of the fit deposits the particles, compares the result with the target and moves every particle a little in the direction that lowers the difference. The gradient gives this direction, shown by the arrows. The code below the plots does the same with `smudgy`.
+
+```{raw} html
+<div class="smudgy-fit-demo"></div>
+<noscript><p>The live demo needs JavaScript.</p></noscript>
+```
+
+With `weights` alone, the particles stay where they are and can only become lighter or heavier, so the fit stops at a higher loss.
+
 ## Values and pullbacks
 
 The functions of {py:mod}`smudgy.diff` do the same as the methods of the point cloud with the same name, but return the result together with a function, the *pullback*:

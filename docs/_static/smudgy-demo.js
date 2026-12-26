@@ -7,13 +7,14 @@
  * printed below, ready to copy (with the actual particle positions).
  *
  * This mirrors smudgy's maths but is a preview, not smudgy itself:
- *   - h_i is the distance to the num_neighbors-th nearest neighbour;
- *   - covariant kernels follow the covariance of those neighbours, scaled so
- *     that sqrt(a*b) = h_i (same area as the isotropic kernel);
- *   - kernels are sampled at cell centres, whereas smudgy integrates each
- *     kernel over the cell (integration_method), so small kernels differ.
- * Kernel profiles are normalised to their own peak (shape only), and the
- * colour scale is relative to the map's maximum.
+ *   - h_i is the distance to the num_neighbors-th nearest neighbour, where a
+ *     particle counts as its own first neighbour;
+ *   - covariant kernels follow the second moments of those neighbours, scaled
+ *     to enclose all of them (ratio_max = 100, volume_preserving = False);
+ *   - a deposited kernel ends at support * h, see SUPPORT;
+ *   - kernels are sampled at a few points per cell and then rescaled to the
+ *     mass of the particle, close to smudgy's integration over each cell.
+ * The colour scale is relative to the map's maximum.
  */
 (function () {
   "use strict";
@@ -33,13 +34,18 @@
     [40, 174, 128], [94, 201, 98], [173, 220, 48], [253, 231, 37]];
   var VIEW = 480; // SVG user units across the plot
 
+  // Kernel radius in units of h (smudgy/backend/kernel_table.py)
+  var SUPPORT = { tophat: 0.5, tsc: 1.5, gaussian: 3, lucy: 1, cubic_spline: 1, quintic_spline: 3,
+    wendland_c2: 2, wendland_c4: 2, wendland_c6: 2 };
+
+  // Profile (any normalisation) at q = distance / kernel radius
   function kernel(name, q) {
     if (q >= 1) return 0;
     var p = Math.pow;
     switch (name) {
       case "tophat": return 1;
       case "tsc": return 1 - q;
-      case "gaussian": return Math.exp(-p(q / 0.4, 2));
+      case "gaussian": return Math.exp(-9 * q * q);
       case "lucy": return (1 + 3 * q) * p(1 - q, 3);
       case "cubic_spline": return q < 0.5 ? 1 - 6 * q * q + 6 * q * q * q : 2 * p(1 - q, 3);
       case "quintic_spline": {
@@ -77,27 +83,32 @@
   }
 
   /* Smoothing length h (and, for covariant, ellipse axes A, B and angle th)
-     plus the neighbour list of every particle. Positions in [0, 1]^2. */
+     plus the neighbour list of every particle, itself included. Positions in
+     [0, 1]^2. */
   function smoothing(pts, structure, nngb) {
-    var N = pts.length, k = Math.min(nngb, N - 1), out = [];
+    var N = pts.length, k = Math.min(nngb, N), out = [];
     for (var i = 0; i < N; i++) {
       var d = [];
       for (var j = 0; j < N; j++) {
-        if (j === i) continue;
         var dx = pts[j][0] - pts[i][0], dy = pts[j][1] - pts[i][1];
         d.push({ j: j, dx: dx, dy: dy, r: Math.sqrt(dx * dx + dy * dy) });
       }
-      d.sort(function (a, b) { return a.r - b.r; });
-      var nb = d.slice(0, Math.max(k, 0));
-      var h = k > 0 ? Math.max(nb[k - 1].r, 0.01) : 0.2, A = h, B = h, th = 0;
+      d.sort(function (a, b) { return a.r - b.r || (a.j === i ? -1 : b.j === i ? 1 : 0); });
+      var nb = d.slice(0, k);
+      var h = k > 1 ? Math.max(nb[k - 1].r, 0.005) : 0.2, A = h, B = h, th = 0;
       if (structure === "covariant" && k >= 2) {
         var sxx = 0, sxy = 0, syy = 0;
         nb.forEach(function (o) { sxx += o.dx * o.dx; sxy += o.dx * o.dy; syy += o.dy * o.dy; });
         sxx /= k; sxy /= k; syy /= k;
         var tr = (sxx + syy) / 2, df = Math.sqrt(Math.max(tr * tr - (sxx * syy - sxy * sxy), 0));
-        var l1 = tr + df, l2 = Math.max(tr - df, l1 / 100);
-        var a = Math.sqrt(l1), b = Math.sqrt(l2), s = h / Math.sqrt(a * b);
-        A = a * s; B = b * s; th = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+        var l1 = tr + df, l2 = Math.max(tr - df, l1 / 1e4); // ratio_max = 100
+        var a = Math.sqrt(l1), b = Math.sqrt(l2), zeta = 0;
+        th = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+        var c = Math.cos(th), si = Math.sin(th);
+        nb.forEach(function (o) {
+          zeta = Math.max(zeta, Math.hypot((o.dx * c + o.dy * si) / a, (o.dy * c - o.dx * si) / b));
+        });
+        if (zeta > 0) { A = Math.max(a * zeta, 0.001); B = Math.max(b * zeta, 0.001); }
       }
       out.push({ h: h, A: A, B: B, th: th, nb: nb.map(function (o) { return o.j; }) });
     }
@@ -105,25 +116,29 @@
   }
 
   function deposit(pts, sm, st) {
-    var g = st.grid, f = new Float64Array(g * g);
+    var g = st.grid, f = new Float64Array(g * g), sup = SUPPORT[st.kernel], sep = st.structure === "separable";
     pts.forEach(function (p, n) {
-      var s = sm[n], R = Math.max(s.A, s.B), c = Math.cos(s.th), si = Math.sin(s.th);
-      var x0 = Math.max(0, Math.floor((p[0] - R) * g)), x1 = Math.min(g - 1, Math.ceil((p[0] + R) * g));
-      var y0 = Math.max(0, Math.floor((p[1] - R) * g)), y1 = Math.min(g - 1, Math.ceil((p[1] + R) * g));
+      var s = sm[n], A = sup * s.A, B = sup * s.B, c = Math.cos(s.th), si = Math.sin(s.th);
+      // half size of the box around the kernel, and samples per cell and axis
+      var rx = sep ? A : Math.hypot(A * c, B * si), ry = sep ? A : Math.hypot(A * si, B * c);
+      var m = Math.min(12, Math.max(1, Math.ceil(4 / (Math.min(A, B) * g)))), gm = g * m;
+      var x0 = Math.floor((p[0] - rx) * gm), x1 = Math.ceil((p[0] + rx) * gm);
+      var y0 = Math.floor((p[1] - ry) * gm), y1 = Math.ceil((p[1] + ry) * gm), sum = 0, hits = [];
       for (var y = y0; y <= y1; y++) {
         for (var x = x0; x <= x1; x++) {
-          var dx = (x + 0.5) / g - p[0], dy = (y + 0.5) / g - p[1], v;
-          if (st.structure === "separable") {
-            v = kernel(st.kernel, Math.abs(dx) / s.h) * kernel(st.kernel, Math.abs(dy) / s.h) / (s.h * s.h);
-          } else if (st.structure === "isotropic") {
-            v = kernel(st.kernel, Math.sqrt(dx * dx + dy * dy) / s.h) / (s.h * s.h);
-          } else {
-            var u = (dx * c + dy * si) / s.A, w = (-dx * si + dy * c) / s.B;
-            v = kernel(st.kernel, Math.sqrt(u * u + w * w)) / (s.A * s.B);
-          }
-          f[y * g + x] += v;
+          var dx = (x + 0.5) / gm - p[0], dy = (y + 0.5) / gm - p[1], v;
+          if (sep) v = kernel(st.kernel, Math.abs(dx) / A) * kernel(st.kernel, Math.abs(dy) / A);
+          else v = kernel(st.kernel, Math.hypot((dx * c + dy * si) / A, (dy * c - dx * si) / B));
+          if (v === 0) continue;
+          var inside = x >= 0 && y >= 0 && x < gm && y < gm;
+          // like smudgy, isotropic and covariant kernels keep their mass in the grid
+          if (sep || inside) sum += v;
+          if (inside) hits.push(Math.floor(y / m) * g + Math.floor(x / m), v);
         }
       }
+      // too small to be hit by a sample: all mass in one cell
+      if (sum === 0) f[Math.min(g - 1, Math.floor(p[1] * g)) * g + Math.min(g - 1, Math.floor(p[0] * g))] += 1;
+      for (var i = 0; i < hits.length; i += 2) f[hits[i]] += hits[i + 1] / sum;
     });
     return f;
   }
@@ -239,7 +254,7 @@
       el("b", { text: "Click" }), document.createTextNode(" to add a particle, "),
       el("b", { text: "drag" }), document.createTextNode(" to move it, "),
       el("b", { text: "double-click" }), document.createTextNode(" to remove it. Hover a particle to see its "),
-      nbHint, document.createTextNode(" neighbours.")]);
+      nbHint, document.createTextNode(" neighbours (itself included); its kernel is outlined.")]);
     var statN = el("b"), statH = el("b"), statHL = el("span"), statG = el("b");
     var stats = el("div", { "class": "smd-stats" }, [
       el("div", {}, [el("span", { text: "particles" }), statN]),
@@ -255,8 +270,8 @@
       // <section>, not <div>: sphinx-copybutton targets "div.highlight pre" and would add a
       // second button that copies the shortened code; the Pygments colours still apply.
       el("section", { "class": "highlight smd-hl notranslate" }, [pre])]);
-    var foot = el("p", { "class": "smd-foot", text: "In-browser preview: kernels are sampled at cell centres. " +
-      "smudgy integrates each kernel over the cell (integration_method), so small kernels deposit more accurately." });
+    var foot = el("p", { "class": "smd-foot", text: "In-browser preview: kernels are sampled at a few points per cell. " +
+      "smudgy integrates them over each cell (integration_method), so small kernels deposit more accurately." });
     var side = el("div", { "class": "smd-side" }, [help, stats, caution, fewNote]);
 
     root.appendChild(controls);
@@ -313,13 +328,13 @@
       nngbOut.textContent = st.nngb; gridOut.textContent = st.grid; nbHint.textContent = st.nngb;
       cbMin.textContent = st.logScale ? "1e-3" : "0";
 
-      var N = st.pts.length, k = Math.min(st.nngb, N - 1);
+      var N = st.pts.length, k = Math.min(st.nngb, N);
       var hm = 0; sm.forEach(function (s) { hm += Math.sqrt(s.A * s.B); });
       statN.textContent = N; statG.textContent = st.grid + "×" + st.grid;
       statHL.textContent = st.structure === "covariant" ? "mean √(ab)" : "mean h";
       statH.textContent = N ? (hm / N).toFixed(3) : "–";
       fewNote.hidden = !(N > 0 && k < st.nngb);
-      fewNote.textContent = "Only " + N + " particles: using " + Math.max(k, 0) + " neighbours instead of " + st.nngb + ".";
+      fewNote.textContent = "Only " + N + " particles: using " + k + " neighbours instead of " + st.nngb + ".";
       svg.setAttribute("aria-label", "Deposited mass map of " + N + " particles with " + st.structure + " " + KERNEL_LABELS[st.kernel] + " kernels");
 
       var lines = [
@@ -347,18 +362,18 @@
 
     function draw() {
       [gShapes, gLinks, gDots].forEach(function (g) { while (g.firstChild) g.removeChild(g.firstChild); });
-      var P = st.pts, nb = st.hover >= 0 && sm[st.hover] ? sm[st.hover].nb : [];
+      var P = st.pts, sup = SUPPORT[st.kernel], nb = st.hover >= 0 && sm[st.hover] ? sm[st.hover].nb : [];
       svg.style.cursor = st.drag >= 0 ? "grabbing" : st.hover >= 0 ? "grab" : "crosshair";
       if (st.showKernels) {
         P.forEach(function (p, i) {
           var s = sm[i], cx = p[0] * VIEW, cy = p[1] * VIEW, act = i === st.hover, shape;
           if (st.structure === "separable") {
-            var w = 2 * s.h * VIEW;
+            var w = 2 * sup * s.h * VIEW;
             shape = el("svg:rect", { x: cx - w / 2, y: cy - w / 2, width: w, height: w, rx: 2 });
           } else if (st.structure === "isotropic") {
-            shape = el("svg:circle", { cx: cx, cy: cy, r: s.h * VIEW });
+            shape = el("svg:circle", { cx: cx, cy: cy, r: sup * s.h * VIEW });
           } else {
-            shape = el("svg:ellipse", { cx: cx, cy: cy, rx: s.A * VIEW, ry: s.B * VIEW,
+            shape = el("svg:ellipse", { cx: cx, cy: cy, rx: sup * s.A * VIEW, ry: sup * s.B * VIEW,
               transform: "rotate(" + (s.th * 180 / Math.PI).toFixed(1) + " " + cx + " " + cy + ")" });
           }
           shape.setAttribute("class", act ? "smd-kernel smd-active" : "smd-kernel");
