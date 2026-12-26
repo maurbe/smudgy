@@ -13,6 +13,7 @@ from functools import partial
 
 import numpy as np
 
+from ..backend._common import ADAPTIVE_STRUCTURES as STRUCTURES
 from ..pointcloud import PointCloud
 from . import compute_density, compute_smoothing, deposit, interpolate
 
@@ -181,6 +182,23 @@ def evaluate(operation, options, arrays):
         return _copy(_run(operation, options, (), arrays)[0])
 
 
+def differentiate(operation, options, wrt, arrays):
+    """Value and pullback of an operation, for frameworks that can keep the pullback.
+
+    ``pullback(cotangent)`` returns a dict of gradients. It does not depend on
+    later changes of `arrays`.
+    """
+    with _lock:
+        arrays = {k: None if a is None else np.array(a) for k, a in arrays.items()}
+        value, pullback = _run(operation, options, wrt, arrays)
+
+    def locked_pullback(cotangent):
+        with _lock:
+            return pullback(cotangent)
+
+    return _copy(value), locked_pullback
+
+
 def _differentiate(operation, options, wrt, arrays):
     run = partial(_run, operation, options, wrt)
     return _pullbacks.get(arrays, freeze([operation, options, wrt]), run)
@@ -197,3 +215,296 @@ def pull_back(operation, options, wrt, arrays, cotangent):
     with _lock:
         grads = _differentiate(operation, options, wrt, arrays)[1](cotangent)
         return tuple(grads[name] for name in wrt)
+
+
+def _components(fields):
+    if fields.ndim > 2:
+        raise ValueError(f"fields must have shape (N,) or (N, C), got {fields.shape}")
+    return 1 if fields.ndim == 1 else fields.shape[1]
+
+
+class Operations:
+    """The operations for one framework.
+
+    Parameters
+    ----------
+    asarray : callable
+        Converts the array inputs to arrays of the framework.
+    apply : callable
+        ``apply(operation, arrays, options, *shapes)`` calls an operation on
+        `arrays`, a dict with None for those not given, as a differentiable
+        function of the framework. `shapes` are those of the results. Returns
+        one array, or a tuple for several.
+    """
+
+    def __init__(self, asarray, apply):
+        self._asarray = asarray
+        self._apply = apply
+
+    def _particles(self, positions, weights, **others):
+        """Return the particle arrays as arrays of the framework.
+
+        Those in `others` need one row per particle.
+        """
+        positions = self._asarray(positions)
+        if positions.ndim != 2 or positions.shape[1] not in (1, 2, 3):
+            raise ValueError(
+                f"positions must have shape (N, 1-3), got {positions.shape}"
+            )
+        n = positions.shape[0]
+        weights = None if weights is None else self._asarray(weights)
+        if weights is not None and weights.shape != (n,):
+            raise ValueError(f"weights must have shape ({n},), got {weights.shape}")
+        arrays = {"positions": positions, "weights": weights}
+        for name, array in others.items():
+            arrays[name] = array = None if array is None else self._asarray(array)
+            if array is not None and (array.ndim == 0 or array.shape[0] != n):
+                raise ValueError(f"{name} must have {n} rows, got shape {array.shape}")
+        return arrays
+
+    def compute_smoothing(
+        self,
+        positions,
+        weights=None,
+        *,
+        num_neighbors,
+        structure,
+        boxsize=None,
+        ratio_max=100.0,
+        min_axis=None,
+        volume_preserving=False,
+    ):
+        """Smoothing lengths or tensors of the particles.
+
+        Parameters
+        ----------
+        positions, weights : array_like
+            Particles, shapes (N, D) and (N,); unit weights if None.
+        num_neighbors, structure, ratio_max, min_axis, volume_preserving
+            See :meth:`smudgy.PointCloud.compute_smoothing`.
+        boxsize : float or sequence of float, optional
+            Periodic box size(s), see :class:`smudgy.PointCloud`.
+
+        Returns
+        -------
+        array
+            Shape (N,), or (N, D, D) for ``"covariant"``. See
+            :func:`smudgy.diff.compute_smoothing` for the gradients.
+        """
+        arrays = self._particles(positions, weights)
+        n, dim = arrays["positions"].shape
+        if structure != "covariant":
+            arrays["weights"] = None  # no effect
+        options = dict(
+            boxsize=boxsize,
+            num_neighbors=num_neighbors,
+            structure=structure,
+            ratio_max=ratio_max,
+            min_axis=min_axis,
+            volume_preserving=volume_preserving,
+        )
+        shape = (n, dim, dim) if structure == "covariant" else (n,)
+        return self._apply("compute_smoothing", arrays, options, shape)
+
+    def compute_density(
+        self,
+        positions,
+        weights=None,
+        *,
+        num_neighbors,
+        structure,
+        kernel_name,
+        boxsize=None,
+        ratio_max=100.0,
+        min_axis=None,
+        volume_preserving=False,
+        freeze_smoothing=False,
+    ):
+        """Densities of the particles, shape (N,).
+
+        Parameters
+        ----------
+        positions, weights, boxsize, num_neighbors, structure, ratio_max, min_axis, volume_preserving
+            See :func:`compute_smoothing`.
+        kernel_name : str
+            See :meth:`smudgy.PointCloud.compute_density`.
+        freeze_smoothing : bool, default False
+            Gradients at fixed smoothing.
+
+        Returns
+        -------
+        array
+            See :func:`smudgy.diff.compute_density` for the gradients.
+        """
+        arrays = self._particles(positions, weights)
+        options = dict(
+            boxsize=boxsize,
+            num_neighbors=num_neighbors,
+            structure=structure,
+            ratio_max=ratio_max,
+            min_axis=min_axis,
+            volume_preserving=volume_preserving,
+            kernel_name=kernel_name,
+            freeze_smoothing=freeze_smoothing,
+        )
+        return self._apply(
+            "compute_density", arrays, options, arrays["positions"].shape[:1]
+        )
+
+    def interpolate(
+        self,
+        positions,
+        weights=None,
+        fields=None,
+        query_positions=None,
+        *,
+        num_neighbors,
+        structure,
+        kernel_name,
+        boxsize=None,
+        ratio_max=100.0,
+        min_axis=None,
+        volume_preserving=False,
+        freeze_smoothing=False,
+        freeze_density=False,
+    ):
+        """Interpolate fields to the query positions, or to the particles.
+
+        Parameters
+        ----------
+        positions, weights, boxsize, num_neighbors, structure, ratio_max, min_axis, volume_preserving
+            See :func:`compute_smoothing`.
+        fields : array_like
+            Shape (N,) or (N, C).
+        query_positions : array_like, optional
+            Shape (M, D). Default: the particles.
+        kernel_name : str
+            Kernel of the densities and the interpolation.
+        freeze_smoothing, freeze_density : bool, default False
+            Gradients at fixed smoothing or densities.
+
+        Returns
+        -------
+        array
+            Shape (M, C). See :func:`smudgy.diff.interpolate` for the gradients.
+        """
+        if fields is None:
+            raise ValueError("interpolate needs fields")
+        arrays = self._particles(positions, weights, fields=fields)
+        n, dim = arrays["positions"].shape
+        if query_positions is not None:
+            query_positions = self._asarray(query_positions)
+            if query_positions.ndim != 2 or query_positions.shape[1] != dim:
+                raise ValueError(
+                    f"query_positions must have shape (M, {dim}), got {query_positions.shape}"
+                )
+            n = query_positions.shape[0]
+        arrays["query_positions"] = query_positions
+        options = dict(
+            boxsize=boxsize,
+            num_neighbors=num_neighbors,
+            structure=structure,
+            ratio_max=ratio_max,
+            min_axis=min_axis,
+            volume_preserving=volume_preserving,
+            kernel_name=kernel_name,
+            freeze_smoothing=freeze_smoothing,
+            freeze_density=freeze_density,
+        )
+        return self._apply(
+            "interpolate", arrays, options, (n, _components(arrays["fields"]))
+        )
+
+    def deposit(
+        self,
+        positions,
+        weights=None,
+        fields=None,
+        smoothing=None,
+        *,
+        gridnums,
+        kernel_name,
+        averaged=False,
+        boxsize=None,
+        extent=None,
+        adaptive=True,
+        num_neighbors=None,
+        structure=None,
+        ratio_max=100.0,
+        min_axis=None,
+        volume_preserving=False,
+        plane_projection=None,
+        plane_center=None,
+        integration_method="midpoint",
+        eta_crit=4.0,
+        return_weights=False,
+        freeze_smoothing=False,
+    ):
+        r"""Deposit the particles, or fields they carry, onto a grid.
+
+        Parameters
+        ----------
+        positions, weights, boxsize, structure, ratio_max, min_axis, volume_preserving
+            See :func:`compute_smoothing`.
+        fields : array_like, optional
+            Shape (N,) or (N, C). None deposits only the weights.
+        smoothing : array_like, optional
+            Smoothing lengths (N,) or tensors (N, D, D) to use, an input with its
+            own gradient. Default: computed from `num_neighbors` neighbours.
+        num_neighbors : int, optional
+            Needed for ``adaptive=True`` without `smoothing`.
+        gridnums, kernel_name, averaged, extent, adaptive, plane_projection, plane_center, integration_method, eta_crit, return_weights
+            See :meth:`smudgy.PointCloud.deposit`.
+        freeze_smoothing : bool, default False
+            Gradients at fixed smoothing.
+
+        Returns
+        -------
+        array or tuple of arrays
+            The fields grid (C, \*gridnums), with ``return_weights=True`` also the
+            weights grid; only the latter for ``fields=None``. See
+            :func:`smudgy.diff.deposit` for the gradients.
+        """
+        arrays = self._particles(positions, weights, fields=fields, smoothing=smoothing)
+        dim = arrays["positions"].shape[1]
+        if not adaptive and (num_neighbors is not None or smoothing is not None):
+            raise ValueError("num_neighbors and smoothing need adaptive=True")
+        if adaptive and (num_neighbors is None) == (smoothing is None):
+            raise ValueError("adaptive=True needs either num_neighbors or smoothing")
+        if smoothing is not None and structure not in STRUCTURES:
+            raise ValueError(
+                f"structure must be one of {STRUCTURES}, got {structure!r}"
+            )
+
+        grid_dim = dim if plane_projection is None else 2
+        grid = np.atleast_1d(gridnums)
+        if grid.size not in (1, grid_dim):
+            raise ValueError(
+                f"gridnums must be one number or {grid_dim}, got {gridnums}"
+            )
+        grid = tuple(int(n) for n in np.broadcast_to(grid, grid_dim))
+        options = dict(
+            boxsize=boxsize,
+            num_neighbors=num_neighbors,
+            structure=structure,
+            ratio_max=ratio_max,
+            min_axis=min_axis,
+            volume_preserving=volume_preserving,
+            gridnums=grid,
+            kernel_name=kernel_name,
+            averaged=averaged,
+            extent=extent,
+            adaptive=adaptive,
+            plane_projection=plane_projection,
+            plane_center=plane_center,
+            integration_method=integration_method,
+            eta_crit=eta_crit,
+            return_weights=return_weights,
+            freeze_smoothing=freeze_smoothing,
+        )
+        if fields is None:
+            return self._apply("deposit", arrays, options, grid)
+        fields_shape = (_components(arrays["fields"]), *grid)
+        if return_weights:
+            return self._apply("deposit", arrays, options, fields_shape, grid)
+        return self._apply("deposit", arrays, options, fields_shape)

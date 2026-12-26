@@ -3,7 +3,8 @@
 Every function runs the usual forward operation and returns
 ``value, pullback``: ``pullback(cotangent)`` takes the derivatives of a scalar
 loss with respect to `value` and returns those with respect to the inputs.
-:mod:`smudgy.diff.jax` has the same operations as JAX functions.
+:mod:`smudgy.diff.jax` and :mod:`smudgy.diff.torch` have the same operations as
+JAX and PyTorch functions.
 
 Speed: every particle reads and writes its neighbours, so particles that are
 close in space should be close in memory. For large clouds in random order,
