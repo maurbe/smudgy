@@ -15,9 +15,9 @@ from dataclasses import dataclass
 
 import numpy as np
 import numpy.typing as npt
-from mpi4py import MPI
 
 from . import execution
+from ._mpi import MPI
 from .backend.neighbors import build_kdtree, query_kdtree
 from .decomposition import DecompositionInfo
 

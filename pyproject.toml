@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "smudgy"
-version = "0.3.0"
+version = "0.3.1"
 description = "Point Cloud interpolation and deposition package with Numpy and Quadrants backends."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -16,7 +16,6 @@ dependencies = [
   "numpy", 
   "scipy", 
   "quadrants>=1.5.0,<1.6",
-  "mpi4py",
   "tqdm"
   ]
 
@@ -35,6 +34,7 @@ Repository = "https://github.com/maurbe/smudgy"
 Documentation = "https://smudgy.readthedocs.io/en/latest/start/quickstart.html"
 
 [project.optional-dependencies]
+mpi = ["mpi4py"]
 test = ["pytest", "pytest-timeout"]
 
 [tool.setuptools.packages.find]

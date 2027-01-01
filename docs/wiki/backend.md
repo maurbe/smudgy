@@ -90,7 +90,7 @@ Quadrants indexes arrays with 32-bit integers. An array with more than $2^{31}$ 
 ## Distributed parallelization with MPI
 
 While Quadrants efficiently utilizes the resources of a *single* machine, many scientific datasets are simply too large to fit into the memory of a single computer or to be processed efficiently on one machine alone. For these cases, `smudgy` distributes the computations across many independent MPI processes (*ranks*) using
-[`mpi4py`](https://mpi4py.github.io/).
+[`mpi4py`](https://mpi4py.github.io/), an optional dependency (`pip install "smudgy[mpi]"`, see {ref}`mpi-support`).
 These ranks may reside on different CPU sockets, on multiple machines, or on different nodes of an HPC cluster.
 
 No changes to the analysis script are required: if `smudgy` detects more than one MPI rank when a {py:class}`~smudgy.pointcloud.PointCloud` is constructed, it decomposes the point cloud and each rank subsequently works on its own share. The same script thus runs unmodified on a laptop, a multi-GPU workstation, or across many nodes of a cluster. A distributed run proceeds in four stages.
