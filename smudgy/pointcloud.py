@@ -15,9 +15,9 @@ from typing import Any, Literal
 
 import numpy as np
 import numpy.typing as npt
-from mpi4py import MPI
 
 from . import execution
+from ._mpi import MPI
 from .backend import check_backend
 from .backend._common import ADAPTIVE_STRUCTURES as STRUCTURES
 from .backend._common import (  # noqa: F401  (INTERPOLATION_MODES re-exported)

@@ -56,9 +56,8 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           python -m venv smoke
-          # mpi4py's binary wheel ships no MPI library: `import smudgy`
-          # needs a runtime, as in ci.yml.
-          smoke/bin/python -m pip install mpich "${GITHUB_WORKSPACE}"/dist/*.whl
+          # without MPI, which is optional
+          smoke/bin/python -m pip install "${GITHUB_WORKSPACE}"/dist/*.whl
           smoke/bin/python -c "import smudgy; from smudgy.backend.quadrants import init; init(arch='cpu'); print('ok', smudgy.__file__)"
 
       - name: Upload distributions

@@ -8,7 +8,7 @@ Whether you’re working on a laptop or an HPC cluster, `smudgy` is built to mak
 pip install smudgy
 ```
 
-`smudgy` needs an MPI library on your system first, see {doc}`install`.
+To run on several MPI ranks, see {doc}`install`.
 
 ## Three things it does
 

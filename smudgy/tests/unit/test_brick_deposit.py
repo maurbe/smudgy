@@ -8,9 +8,9 @@ order of multi-threaded atomic adds.
 
 import numpy as np
 import pytest
-from mpi4py import MPI
 
 from smudgy import PointCloud, execution
+from smudgy._mpi import MPI
 from smudgy.backend.quadrants import deposition as qdep
 
 RTOL, ATOL = 1e-6, 1e-7

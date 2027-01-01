@@ -8,9 +8,9 @@ the pickle-based collectives (``comm.bcast``/``comm.gather``).
 import itertools
 
 import numpy as np
-from mpi4py import MPI
 
 from . import backend as backend_module
+from ._mpi import MPI
 
 # Elements per MPI call: buffer collectives take an int32 count, so larger
 # arrays are reduced in chunks.

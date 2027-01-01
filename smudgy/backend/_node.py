@@ -45,7 +45,7 @@ def node_local():
     ``(0, 1)`` if the launcher does not export them, or for a single-rank run
     (e.g. a serial script inside a multi-task Slurm allocation).
     """
-    from mpi4py import MPI
+    from .._mpi import MPI
 
     if MPI.COMM_WORLD.Get_size() == 1:
         return 0, 1

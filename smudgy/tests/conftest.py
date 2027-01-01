@@ -1,6 +1,15 @@
 import pytest
 
+from smudgy._mpi import HAVE_MPI
 from smudgy.backend.quadrants import init as quadrants_init
+
+# The multi-rank tests launch mpiexec; without MPI they cannot run.
+collect_ignore_glob = [] if HAVE_MPI else ["system/test_mpi_*.py"]
+
+
+def pytest_report_header():
+    if not HAVE_MPI:
+        return "MPI not available: the multi-rank tests are left out"
 
 
 @pytest.fixture(scope="session", autouse=True)
